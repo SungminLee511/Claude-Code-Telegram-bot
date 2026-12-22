@@ -106,6 +106,13 @@ class Settings(BaseSettings):
     claude_timeout_seconds: int = Field(
         DEFAULT_CLAUDE_TIMEOUT_SECONDS, description="Claude timeout"
     )
+    claude_md_filename: str = Field(
+        "CLAUDE_TELEGRAM.md",
+        description="Instructions file read from the working directory and "
+        "placed in the system prompt of bot sessions. Claude Code's own "
+        "CLAUDE.md / settings loading is turned off for bot sessions, so this "
+        "is the only instructions file they see.",
+    )
     claude_max_cost_per_user: float = Field(
         DEFAULT_CLAUDE_MAX_COST_PER_USER, description="Max cost per user"
     )

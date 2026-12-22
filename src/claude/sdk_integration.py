@@ -374,16 +374,28 @@ class ClaudeSDKManager:
                 stderr_lines.append(line)
                 logger.debug("Claude CLI stderr", line=line)
 
-            # Build system prompt, loading CLAUDE.md from working directory if present
+            # Build system prompt, loading the bot's instructions file
+            # (CLAUDE_MD_FILENAME, default CLAUDE_TELEGRAM.md) from the working
+            # directory if present. Plain CLAUDE.md is NOT read for bot
+            # sessions: it stays for Claude Code used directly.
             base_prompt = (
                 f"All file operations must stay within {working_directory}. "
                 "Use relative paths."
             )
-            claude_md_path = Path(working_directory) / "CLAUDE.md"
+            md_name = getattr(self.config, "claude_md_filename", None) or (
+                "CLAUDE_TELEGRAM.md"
+            )
+            claude_md_path = Path(working_directory) / md_name
             if claude_md_path.exists():
                 base_prompt += "\n\n" + claude_md_path.read_text(encoding="utf-8")
                 logger.info(
-                    "Loaded CLAUDE.md into system prompt",
+                    "Loaded instructions file into system prompt",
+                    path=str(claude_md_path),
+                )
+            else:
+                logger.warning(
+                    "Instructions file not found; bot session has no "
+                    "project instructions",
                     path=str(claude_md_path),
                 )
 
@@ -418,7 +430,11 @@ class ClaudeSDKManager:
                     "excludedCommands": self.config.sandbox_excluded_commands or [],
                 },
                 system_prompt=base_prompt,
-                setting_sources=["project"],
+                # Empty list -> "--setting-sources=" -> the CLI loads no
+                # user/project/local settings and no CLAUDE.md files, so the
+                # instructions file above is the only one bot sessions see.
+                # (None would make the CLI fall back to loading everything.)
+                setting_sources=[],
                 stderr=_stderr_callback,
             )
 
