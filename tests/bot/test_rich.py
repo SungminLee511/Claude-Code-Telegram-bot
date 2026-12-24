@@ -76,18 +76,20 @@ def test_steps_are_counted_escaped_and_folded():
     assert rich.steps(log[:1], lambda name: "", "1s") == ""
 
 
-def test_banner_folds_the_limits_and_keeps_wakes_in_sight(monkeypatch):
+def test_the_whole_banner_is_in_sight(monkeypatch):
     from src.bot.utils import session_header as sh
 
     monkeypatch.setattr(sh, "build_title", lambda *a: "✅ <b>T</b>")
     monkeypatch.setattr(
-        sh, "header_parts", lambda *a: ("opus · mac", "5h 8%\nweek 2%", "", "⏰ 1 wake")
+        sh, "header_parts", lambda *a: ("opus · mac", "CLAUDE\n  5h 8%", "", "⏰ 1 wake")
     )
     context = SimpleNamespace(bot_data={"settings": None})
     (out,) = rich.build("hello", context)
     assert out.startswith("<p>✅ <b>T</b></p>\n\n<hr/>\n\nhello")
-    assert "<summary>opus · mac</summary>\n\n<p>5h 8%<br>week 2%</p>" in out
-    assert out.endswith("</details>\n\n<p>⏰ 1 wake</p>")
+    assert out.endswith(
+        "<p>opus · mac<br>CLAUDE<br>\u00a0\u00a05h 8%</p>\n\n<p>⏰ 1 wake</p>"
+    )
+    assert "<details>" not in out
 
 
 def make_message(**kwargs):

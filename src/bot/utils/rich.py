@@ -261,7 +261,12 @@ def split(markdown: str) -> Optional[List[str]]:
 
 def _html_lines(text: str) -> str:
     """Ready-made HTML lines as one paragraph, which Markdown leaves alone."""
-    return f"<p>{'<br>'.join(s.strip() for s in text.splitlines() if s.strip())}</p>"
+    lines = []
+    for line in text.splitlines():
+        if line.strip():
+            indent = len(line) - len(line.lstrip())  # plain spaces would vanish
+            lines.append("\u00a0" * indent + line.strip())
+    return f"<p>{'<br>'.join(lines)}</p>"
 
 
 def steps(log: Sequence[Dict[str, Any]], icon: Callable[[str], str], took: str) -> str:
@@ -330,11 +335,8 @@ def _around_reply(context: Any, claude_response: Any):
     if found is None:
         return title, None
     detail, usage, workers, wakes = found
-    banner = [
-        _fold(detail, _html_lines(usage)) if usage else _html_lines(detail),
-        # What is still going to happen stays in sight.
-        *(_html_lines(text) for text in (workers, wakes) if text),
-    ]
+    top = "\n".join(text for text in (detail, usage) if text)
+    banner = [_html_lines(text) for text in (top, workers, wakes) if text]
     return title, "\n\n".join(banner)
 
 
