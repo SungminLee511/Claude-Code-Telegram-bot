@@ -76,10 +76,21 @@ the number of threads, RAM or swap nearly full, a disk over 90% or much fuller t
 last time, a GPU that is missing, hot, in error or holds memory without work, many \
 stuck (D state) or zombie processes, an unexpected restart, failed services, programs \
 or logins that look out of place.
-- The servers are shared. Other people's jobs are normal: say who uses much, do not \
-call it a fault, never touch it. Of the user's own jobs, say which run, ended or \
-crashed. Read no other people's files. On the Windows PCs avoid \
-Win32_OperatingSystem and Win32_ComputerSystem, they hang.
+- Two kinds of servers. Names change, so take the kind of each from the notes under \
+"What is on them" in your instructions; if they do not say, look who has accounts and \
+jobs there, and treat it as shared until you know.
+- The user's own servers: everything there is his or his bots'. Say which jobs run, \
+ended or crashed, and what is left over (forgotten processes, big old files). High \
+load from his own jobs is no fault.
+- Shared servers: always say what the user did there since the last check, his bots \
+and jobs sent through a job service included (jobs, processes, logins, files and disk \
+space under his account; the session transcripts say what the bots did), and whether \
+it caused trouble for others: load, RAM, a GPU held without work, a disk filled, \
+something left running or broken. Say it plainly, also when the answer is "nothing" \
+or "could not tell". If he did cause trouble, put it in the top line, with a fix. \
+Other people's jobs are normal: say who uses much, do not call it a fault, never \
+touch it. Read no other people's files.
+- On the Windows PCs avoid Win32_OperatingSystem and Win32_ComputerSystem, they hang.
 - Not reachable: say so, with the likely reason (Tailscale off, login expired).
 
 STORAGE OF THIS MAC
