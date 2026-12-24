@@ -196,7 +196,8 @@ def _last_model(messages: List[Any]) -> Optional[str]:
         if getattr(message, "parent_tool_use_id", None):
             continue
         model = getattr(message, "model", None)
-        if isinstance(model, str) and model:
+        # The CLI answers commands like /rename itself, as "<synthetic>".
+        if isinstance(model, str) and model and not model.startswith("<"):
             return model
     return None
 

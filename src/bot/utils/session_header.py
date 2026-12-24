@@ -120,6 +120,7 @@ def _usage_line() -> Optional[str]:
         return None
 
 
+_MODEL_KEY = "last_reported_model"
 _TOKENS_KEY = "context_tokens"
 _TOKENS_STORE_KEY = "_tokens_store"
 
@@ -260,20 +261,55 @@ def _model_label(context, claude_response=None) -> Optional[str]:
 
         settings = context.bot_data.get("settings")
         configured = getattr(settings, "claude_model", None) if settings else None
+        chosen = current_model_id(context) or configured
         reported = getattr(claude_response, "model_id", None)
+        # A reply without a model (/rename, say) changes nothing: go on showing
+        # the one that answered last, unless another was chosen since.
+        asked = (context.user_data.get("claude_session_id"), chosen)
+        if reported:
+            context.user_data[_MODEL_KEY] = (asked, reported)
+        else:
+            before, model = context.user_data.get(_MODEL_KEY, (None, None))
+            reported = model if before == asked else None
         from .models import label_for
 
-        return label_for(reported or current_model_id(context) or configured)
+        return label_for(reported or chosen)
     except Exception as exc:  # decoration only
         logger.debug("session_header: model lookup failed", error=str(exc))
         return None
 
 
+def _session_id(context, claude_response=None) -> Optional[str]:
+    return context.user_data.get("claude_session_id") or getattr(
+        claude_response, "session_id", None
+    )
+
+
+def build_title(context, claude_response=None) -> Optional[str]:
+    """What stands above a reply: the session's name, or None.
+
+    With a clock in front while something is going to wake this bot.
+    """
+    session_id = _session_id(context, claude_response)
+    if not session_id:
+        return None
+    info = _info_for(context, session_id)
+    title = getattr(info, "display_name", None) or "(untitled session)"
+    if len(title) > _MAX_TITLE:
+        title = title[: _MAX_TITLE - 1] + "…"
+    clock = ""
+    try:
+        settings = context.bot_data.get("settings")
+        if _pending(getattr(settings, "bot_id", "main")):
+            clock = "⏰ "
+    except Exception as exc:  # the wake list must never cost us the name
+        logger.debug("session_header: wake scan failed", error=str(exc))
+    return f"{clock}<b>{_esc(title)}</b>"
+
+
 def build_header(context, claude_response=None) -> Optional[str]:
-    """Build the HTML banner for the chat's current session, or None."""
-    session_id = context.user_data.get("claude_session_id")
-    if not session_id and claude_response is not None:
-        session_id = getattr(claude_response, "session_id", None)
+    """Build the HTML banner below a reply, or None. The name is on top."""
+    session_id = _session_id(context, claude_response)
     if not session_id:
         return None
 
@@ -293,15 +329,9 @@ def build_header(context, claude_response=None) -> Optional[str]:
         message_count = session.message_count
 
     info = _info_for(context, session_id)
-    title = (getattr(info, "display_name", None) if info else None) or (
-        "(untitled session)"
-    )
-    if len(title) > _MAX_TITLE:
-        title = title[: _MAX_TITLE - 1] + "…"
-    title = f"{title}{started_suffix(info)}"
 
     # The session id and the working directory are deliberately absent: the
-    # title already says which conversation this is, and the directory is
+    # name on top already says which conversation this is, and the directory is
     # almost always the same one, so both were noise on every single reply.
     size = ""
     tokens = _context_tokens(context, session_id, claude_response)
@@ -314,15 +344,16 @@ def build_header(context, claude_response=None) -> Optional[str]:
     model = _model_label(context, claude_response)
     effort = _effort_label(context)
 
-    header = f"<b>{_esc(title)}</b>\n   {detail_line(size, model, effort, bot_id)}"
+    header = detail_line(size, model, effort, bot_id)
+    started = _started_text(info)
+    if started:
+        header += f" · {_esc(started)}"
     codex = getattr(getattr(claude_integration, "sdk_manager", None), "codex", None)
     usage = "\n".join(
         text for text in (_usage_line(), _gpt_usage_line(codex)) if text
     )
     if usage:
-        # One limit per line, each indented to sit under the detail line.
-        body = "\n".join(f"   {_esc(line)}" for line in usage.splitlines())
-        header = f"{header}\n{body}"
+        header = f"{header}\n{_esc(usage)}"
     try:
         from ...engines import workers
 
@@ -339,6 +370,14 @@ def build_header(context, claude_response=None) -> Optional[str]:
     return f"{header}\n{wakes}" if wakes else header
 
 
+def _pending(bot_id: str, now: Optional[float] = None) -> List:
+    from . import pending_wakes
+
+    now = time.time() if now is None else now
+    found = pending_wakes.scan_quietly(bot_id)
+    return [w for w in found if w.seconds_left(now) > -_WAKE_GRACE]
+
+
 def _wake_lines(bot_id: str, now: Optional[float] = None) -> Optional[str]:
     """The wake-ups this bot still has queued, or None if there are none.
 
@@ -346,11 +385,8 @@ def _wake_lines(bot_id: str, now: Optional[float] = None) -> Optional[str]:
     happen in *this* chat, and the point of the line is to answer "is anything
     going to wake me, and when".
     """
-    from . import pending_wakes
-
     now = time.time() if now is None else now
-    found = pending_wakes.scan_quietly(bot_id)
-    wakes = [w for w in found if w.seconds_left(now) > -_WAKE_GRACE]
+    wakes = _pending(bot_id, now)
     if not wakes:
         return None
 
@@ -359,28 +395,28 @@ def _wake_lines(bot_id: str, now: Optional[float] = None) -> Optional[str]:
     blocks = []
     if timed:
         plural = "wake" if len(timed) == 1 else "wakes"
-        lines = [f"   ⏰ {len(timed)} {plural}"]
+        lines = [f"⏰ {len(timed)} {plural}"]
         for wake in timed[:_MAX_WAKE_LINES]:
             when = _kst_clock(wake.fires_at)
             left = format_elapsed(max(0, wake.seconds_left(now)))
             suffix = _message_suffix(wake.message)
-            lines.append(f"      {when} KST ({left}){suffix}")
+            lines.append(f"   {when} KST ({left}){suffix}")
         hidden = len(timed) - _MAX_WAKE_LINES
         if hidden > 0:
-            lines.append(f"      +{hidden} more")
+            lines.append(f"   +{hidden} more")
         blocks.append("\n".join(lines))
     if watching:
         # A different symbol: these fire when something becomes true, and the
         # time shown is only the latest they can fire (their timeout).
-        lines = [f"   👀 {len(watching)} watching"]
+        lines = [f"👀 {len(watching)} watching"]
         for wake in watching[:_MAX_WAKE_LINES]:
             left = format_elapsed(max(0, wake.seconds_left(now)))
             name = Path(wake.flag).name if wake.flag else "flag"
             suffix = _message_suffix(wake.message)
-            lines.append(f"      {_esc(name)} · timeout {left}{suffix}")
+            lines.append(f"   {_esc(name)} · timeout {left}{suffix}")
         hidden = len(watching) - _MAX_WAKE_LINES
         if hidden > 0:
-            lines.append(f"      +{hidden} more")
+            lines.append(f"   +{hidden} more")
         blocks.append("\n".join(lines))
     return "\n".join(blocks)
 
@@ -405,13 +441,11 @@ def _kst_clock(unix_seconds: float) -> str:
 
 
 def attach_header(messages: List, context, claude_response=None) -> List:
-    """Append the banner to the last message of a formatted reply.
+    """Put the session's name above a formatted reply and the banner below it.
 
-    It sits at the end so the answer itself is what you read first; the
-    banner is a footer answering "which session was that?". Only the final
-    part of a multi-part reply carries it. If that part is already close to
-    Telegram's limit the banner is sent as its own short message instead of
-    risking a send failure.
+    Only the first part of a multi-part reply carries the name, and only the
+    last one the banner. Where there is no room under Telegram's limit, either
+    is sent as its own short message instead of risking a send failure.
     """
     if not messages:
         return messages
@@ -422,27 +456,27 @@ def attach_header(messages: List, context, claude_response=None) -> List:
 
     try:
         header = build_header(context, claude_response)
+        title = build_title(context, claude_response)
     except Exception as exc:  # never let decoration break a reply
         logger.debug("session_header: build failed", error=str(exc))
         return messages
-    if not header:
-        return messages
-
-    footer = f"\n\n{_RULE}\n{header}"
-    last = messages[-1]
-    if last.parse_mode != "HTML":
-        # The formatter emits HTML; anything else is unexpected, so keep the
-        # banner separate rather than mixing parse modes.
-        return _as_separate_message(messages, header)
-
-    if len(last.text) + len(footer) <= _TELEGRAM_LIMIT:
-        last.text = last.text + footer
-        return messages
-
-    return _as_separate_message(messages, header)
+    if header:
+        messages = _join(messages, -1, "", f"\n\n{_RULE}\n{header}", header)
+    if title:
+        messages = _join(messages, 0, f"{title}\n{_RULE}\n\n", "", title)
+    return messages
 
 
-def _as_separate_message(messages: List, header: str) -> List:
+def _join(messages: List, at: int, before: str, after: str, alone: str) -> List:
+    """Add text to one message, or as a message of its own if it can't be."""
     from .formatting import FormattedMessage
 
-    return messages + [FormattedMessage(header, parse_mode="HTML")]
+    message = messages[at]
+    # The formatter emits HTML; anything else is unexpected, so parse modes are
+    # kept apart.
+    fits = len(before) + len(message.text) + len(after) <= _TELEGRAM_LIMIT
+    if message.parse_mode == "HTML" and fits:
+        message.text = before + message.text + after
+        return messages
+    extra = [FormattedMessage(alone, parse_mode="HTML")]
+    return extra + messages if at == 0 else messages + extra

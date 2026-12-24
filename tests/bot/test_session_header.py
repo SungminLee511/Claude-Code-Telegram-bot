@@ -6,7 +6,7 @@ import pytest
 
 from src.bot.utils.formatting import FormattedMessage
 from src.bot.utils.pending_wakes import PendingWake
-from src.bot.utils.session_header import attach_header, build_header
+from src.bot.utils.session_header import attach_header, build_header, build_title
 from src.claude.session_index import SessionInfo
 
 
@@ -111,10 +111,11 @@ def make_context(
     )
 
 
-def test_header_contains_the_title_count_and_bot():
+def test_the_name_is_on_top_and_only_there():
+    assert build_title(make_context()) == "<b>A tidy session</b>"
     header = build_header(make_context())
 
-    assert "A tidy session" in header
+    assert "A tidy session" not in header
     assert "27 msg" in header
     assert "main" in header
 
@@ -210,7 +211,7 @@ def test_a_response_without_a_token_count_does_not_blank_the_banner():
     assert "27 msg" in build_header(context, response)
 
 
-def test_the_start_time_follows_the_title(monkeypatch):
+def test_the_start_time_is_in_the_banner(monkeypatch):
     import time
 
     import src.bot.utils.session_start as ss
@@ -220,7 +221,7 @@ def test_the_start_time_follows_the_title(monkeypatch):
 
     header = build_header(make_context())
 
-    assert f"A tidy session ({kst(begun, '%H:%M')})" in header
+    assert header.splitlines()[0].endswith(f"main · {kst(begun, '%H:%M')}")
 
 
 def test_an_older_session_also_shows_its_date(monkeypatch):
@@ -241,8 +242,8 @@ def test_an_unreadable_transcript_leaves_the_title_alone(monkeypatch):
     monkeypatch.setattr(ss, "started_at", lambda path: None)
 
     header = build_header(make_context())
-    assert "A tidy session" in header
-    assert "(" not in header.splitlines()[0]
+    assert "main" in header
+    assert header.splitlines()[0].endswith("main")
 
 
 def test_a_failing_start_lookup_does_not_break_the_banner(monkeypatch):
@@ -250,7 +251,7 @@ def test_a_failing_start_lookup_does_not_break_the_banner(monkeypatch):
 
     monkeypatch.setattr(ss, "started_at", lambda path: 1 / 0)
 
-    assert "A tidy session" in build_header(make_context())
+    assert "main" in build_header(make_context())
 
 
 def test_cost_is_never_shown():
@@ -277,24 +278,23 @@ def test_a_session_id_from_the_response_is_enough_to_render():
 
 def test_untitled_session_still_renders():
     context = make_context(title=None)
-    assert "(untitled session)" in build_header(context)
+    assert "(untitled session)" in build_title(context)
 
 
 def test_long_title_is_truncated():
-    context = make_context(title="x" * 200)
-    header = build_header(context)
-    assert "…" in header
-    assert len(header) < 400
+    title = build_title(make_context(title="x" * 200))
+    assert "…" in title
+    assert len(title) < 100
 
 
 def test_html_in_title_is_escaped():
     context = make_context(title="<b>not bold</b>")
-    header = build_header(context)
+    header = build_title(context)
     assert "&lt;b&gt;" in header
     assert "<b>not bold</b>" not in header
 
 
-def test_banner_is_appended_to_the_last_message_only():
+def test_name_goes_on_the_first_message_and_banner_on_the_last():
     context = make_context()
     messages = [
         FormattedMessage("first part", parse_mode="HTML"),
@@ -303,21 +303,23 @@ def test_banner_is_appended_to_the_last_message_only():
 
     out = attach_header(messages, context)
 
-    assert out[0].text == "first part"
+    assert out[0].text.startswith("<b>A tidy session</b>\n")
+    assert out[0].text.endswith("\n\nfirst part")
     assert out[1].text.startswith("second part")
     assert out[1].text.rstrip().endswith("main")
-    assert "<b>" in out[1].text
+    assert "A tidy session" not in out[1].text
 
 
-def test_banner_becomes_its_own_message_when_body_is_near_the_limit():
+def test_both_become_messages_of_their_own_when_body_is_near_the_limit():
     context = make_context()
     messages = [FormattedMessage("y" * 4090, parse_mode="HTML")]
 
     out = attach_header(messages, context)
 
-    assert len(out) == 2
-    assert out[0].text == "y" * 4090
-    assert out[1].text.startswith("<b>")
+    assert len(out) == 3
+    assert out[0].text == "<b>A tidy session</b>"
+    assert out[1].text == "y" * 4090
+    assert out[2].text.endswith("main")
     assert all(len(m.text) <= 4096 for m in out)
 
 
@@ -343,7 +345,7 @@ def test_index_failure_does_not_break_the_reply():
 
     out = attach_header(messages, context)
     # Title lookup failed, but the banner (and the reply) still render.
-    assert out[0].text.startswith("body")
+    assert "body" in out[0].text
     assert "(untitled session)" in out[0].text
 
 
@@ -354,7 +356,7 @@ def test_missing_session_manager_still_renders():
         SessionInfo(session_id="x", path="/x", title="T")
     )
     header = build_header(context, SimpleNamespace(session_id="x", cost=0.25))
-    assert "T" in header
+    assert "main" in header
     assert "msg" not in header  # count unknown without the manager
     assert "$" not in header
 
@@ -380,9 +382,9 @@ def test_each_usage_line_is_indented_under_company_and_account(usage, monkeypatc
 
     lines = build_header(make_context()).splitlines()
 
-    assert lines[-3] == "   CLAUDE (someone)"
-    assert lines[-2].startswith("      5h 7%")
-    assert lines[-1].startswith("      week 25%")
+    assert lines[-3] == "CLAUDE (someone)"
+    assert lines[-2].startswith("   5h 7%")
+    assert lines[-1].startswith("   week 25%")
 
 
 def test_unknown_usage_leaves_the_banner_as_it_was(usage):
@@ -391,7 +393,7 @@ def test_unknown_usage_leaves_the_banner_as_it_was(usage):
     header = build_header(make_context())
 
     assert "%" not in header
-    assert "A tidy session" in header
+    assert "main" in header
 
 
 def test_a_failing_usage_lookup_does_not_break_the_banner(monkeypatch):
@@ -399,7 +401,7 @@ def test_a_failing_usage_lookup_does_not_break_the_banner(monkeypatch):
 
     monkeypatch.setattr(ul, "line", lambda path=None: 1 / 0)
 
-    assert "A tidy session" in build_header(make_context())
+    assert "main" in build_header(make_context())
 
 
 # --- model ------------------------------------------------------------------
@@ -454,7 +456,7 @@ def test_no_model_anywhere_means_no_model_in_the_banner(monkeypatch):
     monkeypatch.setitem(context.bot_data, "_model_store", _NoModels())
 
     header = build_header(context)
-    assert "A tidy session" in header
+    assert "main" in header
 
 
 class _NoModels:
@@ -487,7 +489,8 @@ def lines(*entries, now=1000.0):
 
 
 def test_no_wakes_means_no_wake_section():
-    assert build_header(make_context()).count("\n") == 1  # title + one detail line
+    assert build_header(make_context()).count("\n") == 0  # one detail line
+    assert "⏰" not in build_title(make_context())
 
 
 def test_a_queued_wake_shows_its_countdown_and_message(wakes):
@@ -572,7 +575,7 @@ def test_the_wake_section_is_part_of_the_banner(wakes):
 
     header = build_header(make_context())
 
-    assert "A tidy session" in header
+    assert "main" in header
     assert "RELAY: soon" in header
 
 
@@ -583,7 +586,7 @@ def test_a_failing_wake_scan_does_not_break_the_banner(monkeypatch):
 
     header = build_header(make_context())
 
-    assert "A tidy session" in header
+    assert "main" in header
 
 
 def test_the_context_size_survives_a_restart():
@@ -629,3 +632,44 @@ def test_timed_and_conditional_wakes_get_separate_sections(wakes):
     assert "⏰ 1 wake" in out
     assert "👀 1 watching" in out
     assert out.index("⏰") < out.index("👀")
+
+
+def test_a_clock_in_front_of_the_name_while_a_wake_is_waiting(wakes):
+    import time
+
+    wakes(PendingWake(pid=1, bot_id="main", message="m", fires_at=time.time() + 60))
+
+    assert build_title(make_context()) == "⏰ <b>A tidy session</b>"
+
+
+def test_a_failing_wake_scan_does_not_cost_the_name(monkeypatch):
+    import src.bot.utils.pending_wakes as pw
+
+    monkeypatch.setattr(pw, "scan_quietly", lambda bot_id=None: 1 / 0)
+
+    assert build_title(make_context()) == "<b>A tidy session</b>"
+
+
+def test_a_reply_without_a_model_keeps_the_last_one():
+    context = make_context(claude_model="opus")
+    first = SimpleNamespace(session_id="x", cost=0, model_id="claude-haiku-4-5")
+    renamed = SimpleNamespace(session_id="x", cost=0, model_id=None)
+
+    assert "haiku-4-5" in build_header(context, first)
+    assert "haiku-4-5" in build_header(context, renamed)
+    context.bot_data["settings"].claude_model = "sonnet"  # another choice since
+    assert "sonnet" in build_header(context, renamed)
+
+
+def test_the_cli_answering_itself_is_not_a_model():
+    from claude_agent_sdk import AssistantMessage
+
+    from src.claude.sdk_integration import _last_model
+
+    def said(model):
+        return AssistantMessage(content=[], model=model)
+
+    assert _last_model([said("<synthetic>")]) is None
+    assert _last_model([said("claude-opus-5-6"), said("<synthetic>")]) == (
+        "claude-opus-5-6"
+    )
