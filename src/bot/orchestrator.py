@@ -33,6 +33,7 @@ from telegram.ext import (
 
 from ..claude.sdk_integration import StreamUpdate
 from ..claude.steering import Steering
+from ..config.paths import start_directory
 from ..config.settings import Settings
 from .utils.draft_streamer import DraftStreamer, generate_draft_id
 from .utils.durations import format_elapsed
@@ -393,7 +394,7 @@ class MessageOrchestrator:
         """Brief welcome, no buttons."""
         user = update.effective_user
         current_dir = context.user_data.get(
-            "current_directory", self.settings.approved_directory
+            "current_directory", start_directory(self.settings)
         )
         dir_display = f"<code>{current_dir}/</code>"
 
@@ -421,7 +422,7 @@ class MessageOrchestrator:
     ) -> None:
         """Compact one-line status, no buttons."""
         current_dir = context.user_data.get(
-            "current_directory", self.settings.approved_directory
+            "current_directory", start_directory(self.settings)
         )
         dir_display = str(current_dir)
 
@@ -973,7 +974,7 @@ class MessageOrchestrator:
             return
 
         current_dir = context.user_data.get(
-            "current_directory", self.settings.approved_directory
+            "current_directory", start_directory(self.settings)
         )
         session_id = context.user_data.get("claude_session_id")
 
@@ -1225,7 +1226,7 @@ class MessageOrchestrator:
             return
 
         current_dir = context.user_data.get(
-            "current_directory", self.settings.approved_directory
+            "current_directory", start_directory(self.settings)
         )
         session_id = context.user_data.get("claude_session_id")
 
@@ -1486,7 +1487,7 @@ class MessageOrchestrator:
             return
 
         current_dir = context.user_data.get(
-            "current_directory", self.settings.approved_directory
+            "current_directory", start_directory(self.settings)
         )
         session_id = context.user_data.get("claude_session_id")
         force_new = bool(context.user_data.get("force_new_session"))
@@ -1607,7 +1608,7 @@ class MessageOrchestrator:
         /repo <name>   — switch to that directory, resume session if available
         """
         args = update.message.text.split()[1:] if update.message.text else []
-        base = self.settings.approved_directory
+        base = start_directory(self.settings)
         current_dir = context.user_data.get("current_directory", base)
 
         if args:
@@ -1784,7 +1785,7 @@ class MessageOrchestrator:
             answer = await claude_integration.ask_aside(
                 question=question,
                 working_directory=context.user_data.get(
-                    "current_directory", self.settings.approved_directory
+                    "current_directory", start_directory(self.settings)
                 ),
                 user_id=user_id,
                 session_id=session_id,
@@ -1863,7 +1864,7 @@ class MessageOrchestrator:
         data = query.data
         _, project_name = data.split(":", 1)
 
-        base = self.settings.approved_directory
+        base = start_directory(self.settings)
         new_path = base / project_name
 
         if not new_path.is_dir():

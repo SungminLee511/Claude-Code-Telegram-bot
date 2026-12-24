@@ -104,8 +104,11 @@ def test_the_launch_agent_survives_restarts_and_keeps_jobs_alive():
 
     assert plist["ProgramArguments"] == [
         sys.executable, "-u", "-m", "src.main", "--config-file", "mac.env"]
-    assert plist["WorkingDirectory"] == str(REPO)
-    assert plist["EnvironmentVariables"]["PATH"] == "/a b:/c&d"
+    env = plist["EnvironmentVariables"]
+    assert env["PATH"] == "/a b:/c&d" and env["TGBOT_REPO"] == str(REPO)
+    # launchd may not touch ~/Documents itself, so it must not be asked to.
+    for key in ("WorkingDirectory", "StandardOutPath", "StandardErrorPath"):
+        assert not plist[key].startswith(str(REPO))
     assert plist["KeepAlive"] and plist["RunAtLoad"]
     assert plist["AbandonProcessGroup"] is True
 
@@ -188,3 +191,80 @@ def test_the_bot_token_does_not_reach_the_log():
                          capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     assert "SECRET" not in out.stdout + out.stderr
+
+
+# --- one folder for everything, access everywhere ---
+
+
+def test_the_bot_starts_from_elsewhere_and_hides_how(tmp_path):
+    (tmp_path / "src").mkdir()  # an unrelated ~/src must not be picked up
+    (tmp_path / "src/__init__.py").write_text("raise SystemExit('wrong src')")
+    code = (
+        "import os, src.main as m; m._enter_repo();"
+        "print(os.getcwd(), [k for k in ('TGBOT_REPO','PYTHONSAFEPATH')"
+        " if k in os.environ])"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True,
+        env={**os.environ, "TGBOT_REPO": str(REPO), "PYTHONSAFEPATH": "1",
+             "PYTHONPATH": f"{REPO}:{os.environ.get('PYTHONPATH', '')}"},
+    )
+    assert out.stdout.strip() == f"{REPO} []", out.stderr
+
+
+@pytest.fixture()
+def settings(tmp_path, monkeypatch):
+    from src.config.settings import Settings
+
+    monkeypatch.chdir(tmp_path)
+
+    def make(**kwargs):
+        return Settings(telegram_bot_token="1:a", telegram_bot_username="b",
+                        _env_file=None, **kwargs)
+
+    return make
+
+
+def test_chats_start_in_the_working_directory(settings, tmp_path):
+    from src.config.paths import start_directory
+
+    full = settings(approved_directory="/", working_directory=str(tmp_path))
+    assert start_directory(full) == tmp_path.resolve()
+    assert start_directory(settings(approved_directory=str(tmp_path))) == (
+        tmp_path.resolve())
+    with pytest.raises(ValueError, match="outside"):
+        settings(approved_directory=str(tmp_path), working_directory="/")
+
+
+def test_full_access_allows_any_path_and_says_so(settings, tmp_path):
+    from src.claude.monitor import check_bash_directory_boundary
+    from src.claude.sdk_integration import ClaudeSDKManager
+    from src.security.validators import SecurityValidator
+
+    config = settings(approved_directory="/", working_directory=str(tmp_path),
+                      disable_security_patterns=True)
+    validator = SecurityValidator(
+        config.approved_directory, config.disable_security_patterns)
+    assert validator.validate_path("/Volumes/USB/A & B (1); x.pdf", tmp_path)[0]
+    assert check_bash_directory_boundary(
+        "cp /Volumes/a ~/b && rm /tmp/x", tmp_path, config.approved_directory)[0]
+
+    def prompt(cwd, cfg):
+        return ClaudeSDKManager(cfg, None)._build_options(
+            cwd, lambda line: None, False).system_prompt
+
+    assert "anywhere under /." in prompt(tmp_path, config)
+    narrow = settings(approved_directory=str(tmp_path))
+    assert "must stay within" in prompt(tmp_path.resolve(), narrow)
+
+
+def test_a_custom_claude_folder_is_used_everywhere(monkeypatch, tmp_path):
+    from src.claude.monitor import _is_claude_internal_path
+    from src.claude.session_index import SessionIndex
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    assert SessionIndex(cache_path=tmp_path / "c").projects_dir == tmp_path / "projects"
+    assert _is_claude_internal_path(str(tmp_path / "plans" / "x.md"))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+    assert SessionIndex(cache_path=tmp_path / "c").projects_dir == (
+        Path.home() / ".claude/projects")

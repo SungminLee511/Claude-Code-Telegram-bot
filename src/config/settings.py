@@ -44,6 +44,11 @@ class Settings(BaseSettings):
 
     # Security
     approved_directory: Path = Field(..., description="Base directory for projects")
+    working_directory: Optional[Path] = Field(
+        None,
+        description="Where sessions start. Defaults to approved_directory; set "
+        "it when that is wide (such as /) to start somewhere sensible inside it.",
+    )
     allowed_users: Optional[List[int]] = Field(
         None, description="Allowed Telegram user IDs"
     )
@@ -371,6 +376,20 @@ class Settings(BaseSettings):
         if not path.is_dir():
             raise ValueError(f"Approved directory is not a directory: {path}")
         return path  # type: ignore[no-any-return]
+
+    @field_validator("working_directory")
+    @classmethod
+    def validate_working_directory(cls, v: Optional[Path], info: Any) -> Optional[Path]:
+        """Ensure the start directory exists inside the approved one."""
+        if v is None:
+            return None
+        path = v.expanduser().resolve()
+        if not path.is_dir():
+            raise ValueError(f"Working directory does not exist: {path}")
+        approved = info.data.get("approved_directory")
+        if approved is not None and not path.is_relative_to(approved):
+            raise ValueError(f"Working directory {path} is outside {approved}")
+        return path
 
     @field_validator("mcp_config_path", mode="before")
     @classmethod

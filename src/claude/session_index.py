@@ -31,9 +31,10 @@ from typing import Dict, List, Optional
 
 import structlog
 
+from ..config.paths import claude_config_dir
+
 logger = structlog.get_logger()
 
-DEFAULT_PROJECTS_DIR = Path.home() / ".claude" / "projects"
 
 # Only lines whose record type is interesting are worth json-parsing; the
 # attachment / queue-operation records dominate the file volume. Matching on
@@ -236,10 +237,10 @@ class SessionIndex:
     def __init__(
         self,
         cache_path: Path,
-        projects_dir: Path = DEFAULT_PROJECTS_DIR,
+        projects_dir: Optional[Path] = None,
     ):
         self.cache_path = Path(cache_path)
-        self.projects_dir = Path(projects_dir)
+        self.projects_dir = Path(projects_dir or claude_config_dir() / "projects")
         self._cache: Dict[str, SessionInfo] = {}
         self._loaded = False
 

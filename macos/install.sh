@@ -3,6 +3,8 @@
 # running. Safe to run again, e.g. after `git pull`.
 #
 #   macos/install.sh [bot_id]              default: mac  (reads mac.env)
+#   macos/install.sh --prepare             only build .venv and print the program
+#                                          that needs Full Disk Access
 #   macos/install.sh --uninstall [bot_id]  stop it and stop starting it at login
 set -eu
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -11,8 +13,11 @@ cd "$REPO"
 
 fail() { echo "[install] $*" >&2; exit 1; }
 
-UNINSTALL=""
-if [ "${1:-}" = "--uninstall" ]; then UNINSTALL=1; shift; fi
+UNINSTALL=""; PREPARE=""
+case "${1:-}" in
+    --uninstall) UNINSTALL=1; shift ;;
+    --prepare) PREPARE=1; shift ;;
+esac
 BOT="${1:-mac}"
 case "$BOT" in *[!A-Za-z0-9_-]*|"") fail "bad bot id '$BOT'" ;; esac
 [ "$(uname -s)" = "Darwin" ] || fail "this is for macOS only"
@@ -24,11 +29,6 @@ if [ -n "$UNINSTALL" ]; then
     echo "[install] '$BOT' stopped and removed from login. Files are untouched."
     exit 0
 fi
-
-ENV_FILE="$BOT.env"; [ "$BOT" = "main" ] && ENV_FILE=".env"
-[ -f "$ENV_FILE" ] || fail "$ENV_FILE not found. Start from: cp macos/mac.env.example $ENV_FILE"
-if grep -q "CHANGE_ME" "$ENV_FILE"; then fail "fill in the CHANGE_ME values in $ENV_FILE first"; fi
-chmod 600 "$ENV_FILE"
 
 if [ ! -x .venv/bin/python ]; then
     PY=""
@@ -43,6 +43,18 @@ fi
 .venv/bin/python -m pip install -q --upgrade pip
 .venv/bin/python -m pip install -q -e .
 
+PROGRAM="$(.venv/bin/python -c 'import os, sys; print(os.path.realpath(sys.executable))')"
+if [ -n "$PREPARE" ]; then
+    echo "[install] Ready. Give this program Full Disk Access, then run macos/install.sh $BOT"
+    echo "$PROGRAM"
+    exit 0
+fi
+
+ENV_FILE="$BOT.env"; [ "$BOT" = "main" ] && ENV_FILE=".env"
+[ -f "$ENV_FILE" ] || fail "$ENV_FILE not found. Start from: cp macos/mac.env.example $ENV_FILE"
+if grep -q "CHANGE_ME" "$ENV_FILE"; then fail "fill in the CHANGE_ME values in $ENV_FILE first"; fi
+chmod 600 "$ENV_FILE"
+
 mkdir -p "$(dirname "$PLIST")"
 bot_agent_stop "$BOT" || true
 .venv/bin/python macos/launch_agent.py "$BOT" \
@@ -55,7 +67,9 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 done
 
 sleep 5
-[ -n "$(bot_pids "$BOT")" ] || fail "the bot did not stay up. See the end of its log: tail bot_$BOT.log"
-echo "[install] '$BOT' is running and will start at login."
-echo "[install] For Full Disk Access, add this program:"
-.venv/bin/python -c 'import os, sys; print("  " + os.path.realpath(sys.executable))'
+LOG="$HOME/Library/Logs/claude-telegram-bot.$BOT.log"
+if [ -z "$(bot_pids "$BOT")" ]; then
+    tail -n 15 "$LOG" 2>/dev/null || true
+    fail "the bot did not stay up. If the log above is empty or says 'Operation not permitted', this program still needs Full Disk Access: $PROGRAM"
+fi
+echo "[install] '$BOT' is running and will start at login. Log: $LOG"

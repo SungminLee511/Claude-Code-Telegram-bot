@@ -4,6 +4,8 @@ import shlex
 from pathlib import Path
 from typing import Optional, Set, Tuple
 
+from ..config.paths import claude_config_dir
+
 # Subdirectories under ~/.claude/ that Claude Code uses internally.
 _CLAUDE_INTERNAL_SUBDIRS: Set[str] = {"plans", "todos", "settings.json"}
 
@@ -146,8 +148,7 @@ def _is_claude_internal_path(file_path: str) -> bool:
     """Check whether *file_path* points inside ``~/.claude/`` (allowed subdirs only)."""
     try:
         resolved = Path(file_path).resolve()
-        home = Path.home().resolve()
-        claude_dir = home / ".claude"
+        claude_dir = claude_config_dir().resolve()
 
         # Path must be inside ~/.claude/
         try:

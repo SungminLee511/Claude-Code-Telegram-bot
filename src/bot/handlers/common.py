@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import structlog
 
+from ...config.paths import start_directory
 from ...claude.exceptions import (
     ClaudeError,
     ClaudeMCPError,
@@ -41,7 +42,7 @@ def _update_working_directory_from_claude_response(
 
     content = claude_response.content.lower()
     current_dir = context.user_data.get(
-        "current_directory", settings.approved_directory
+        "current_directory", start_directory(settings)
     )
 
     for pattern in patterns:

@@ -390,10 +390,19 @@ class ClaudeSDKManager:
         # (CLAUDE_MD_FILENAME, default CLAUDE_TELEGRAM.md) from the working
         # directory if present. Plain CLAUDE.md is NOT read for bot
         # sessions: it stays for Claude Code used directly.
-        base_prompt = (
-            f"All file operations must stay within {working_directory}. "
-            "Use relative paths."
-        )
+        approved = self.config.approved_directory
+        if Path(working_directory).is_relative_to(approved) and Path(
+            working_directory
+        ) != Path(approved):
+            base_prompt = (
+                f"You start in {working_directory} and may work with files "
+                f"anywhere under {approved}."
+            )
+        else:
+            base_prompt = (
+                f"All file operations must stay within {working_directory}. "
+                "Use relative paths."
+            )
         md_name = getattr(self.config, "claude_md_filename", None) or (
             "CLAUDE_TELEGRAM.md"
         )

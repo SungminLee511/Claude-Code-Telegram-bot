@@ -20,6 +20,7 @@ token, a sulking network — each simply means no usage line this time.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -32,6 +33,8 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 import structlog
+
+from ...config.paths import claude_config_dir
 
 logger = structlog.get_logger()
 
@@ -48,7 +51,7 @@ def _default_credentials_path() -> Path:
     override = os.environ.get("CLAUDE_CREDENTIALS_PATH")
     if override:
         return Path(override).expanduser()
-    return Path.home() / ".claude" / ".credentials.json"
+    return claude_config_dir() / ".credentials.json"
 
 
 CREDENTIALS_PATH = _default_credentials_path()
@@ -106,15 +109,25 @@ def _from_keychain() -> str:
     """
     if sys.platform != "darwin":
         return ""
-    try:
-        return subprocess.run(
-            ["security", "find-generic-password", "-w", "-s", _KEYCHAIN_SERVICE],
-            capture_output=True,
-            text=True,
-            timeout=_TIMEOUT,
-        ).stdout
-    except (OSError, subprocess.SubprocessError):
-        return ""
+    # A custom config folder gets an entry of its own, named after its path.
+    names = [_KEYCHAIN_SERVICE]
+    custom = os.environ.get("CLAUDE_CONFIG_DIR")
+    if custom:
+        digest = hashlib.sha256(custom.encode()).hexdigest()[:8]
+        names.insert(0, f"{_KEYCHAIN_SERVICE}-{digest}")
+    for name in names:
+        try:
+            found = subprocess.run(
+                ["security", "find-generic-password", "-w", "-s", name],
+                capture_output=True,
+                text=True,
+                timeout=_TIMEOUT,
+            ).stdout
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        if found.strip():
+            return found
+    return ""
 
 
 def _token(path: Path) -> Optional[str]:

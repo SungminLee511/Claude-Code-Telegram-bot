@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import logging
+import os
 import signal
 import sys
 from pathlib import Path
@@ -31,6 +32,19 @@ from src.security.rate_limiter import RateLimiter
 from src.security.validators import SecurityValidator
 from src.storage.facade import Storage
 from src.storage.session_storage import SQLiteSessionStorage
+
+
+def _enter_repo() -> None:
+    """Move into the repo when the macOS launch agent started us elsewhere.
+
+    launchd may not enter ~/Documents, but this process can once it has Full
+    Disk Access. Both variables are dropped so that Claude and the commands it
+    runs do not inherit them.
+    """
+    os.environ.pop("PYTHONSAFEPATH", None)
+    repo = os.environ.pop("TGBOT_REPO", None)
+    if repo:
+        os.chdir(repo)
 
 
 def setup_logging(debug: bool = False) -> None:
@@ -260,6 +274,7 @@ async def run_application(app: Dict[str, Any]) -> None:
 async def main() -> None:
     """Main application entry point."""
     args = parse_args()
+    _enter_repo()
     setup_logging(debug=args.debug)
 
     logger = structlog.get_logger()

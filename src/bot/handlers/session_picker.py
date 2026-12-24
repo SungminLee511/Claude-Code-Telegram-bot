@@ -28,6 +28,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
 from ...claude.session import ClaudeSession
+from ...config.paths import start_directory
 from ...claude.session_index import SessionIndex, SessionInfo, tail_messages
 
 logger = structlog.get_logger()
@@ -602,7 +603,7 @@ async def _resume_session(
     claude_integration = context.bot_data.get("claude_integration")
     manager = getattr(claude_integration, "session_manager", None)
 
-    project_path = Path(info.cwd) if info.cwd else settings.approved_directory
+    project_path = Path(info.cwd) if info.cwd else start_directory(settings)
 
     # Persist a row so SessionManager resolves the id instead of minting a
     # fresh empty session (which would drop all context). An explicit pick
