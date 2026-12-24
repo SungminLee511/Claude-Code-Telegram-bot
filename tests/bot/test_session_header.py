@@ -675,12 +675,34 @@ def test_the_cli_answering_itself_is_not_a_model():
     )
 
 
-def test_the_working_line_has_the_time_and_the_name():
+@pytest.mark.asyncio
+async def test_the_working_line_has_the_time_and_the_name():
     from src.bot.utils.session_header import running_name, working_line
 
     context = make_context()
-    assert working_line(running_name(context), 193) == "⏳ (3min 13s) A tidy session"
+    name = await running_name(context, 7, "/home")
+    assert working_line(name, 193) == "⏳ (3min 13s) A tidy session"
     context.user_data = {"force_new_session": True}
-    assert working_line(running_name(context)) == "⏳ (0s) New session"
-    context.user_data = {}  # may resume the last session: no name is claimed
-    assert working_line(running_name(context)) == "⏳ (0s)"
+    assert await running_name(context, 7, "/home") == "New session"
+
+
+@pytest.mark.asyncio
+async def test_after_a_restart_the_last_session_is_named():
+    from src.bot.utils.session_header import running_name
+
+    context = make_context()
+    context.user_data = {}
+    last = {"id": "abc"}
+
+    async def resumable_session_id(user_id, directory):
+        assert (user_id, directory) == (7, "/home")
+        return last["id"]
+
+    context.bot_data["claude_integration"] = SimpleNamespace(
+        resumable_session_id=resumable_session_id
+    )
+    assert await running_name(context, 7, "/home") == "A tidy session"
+    last["id"] = None
+    assert await running_name(context, 7, "/home") == "New session"
+    context.bot_data["claude_integration"] = None
+    assert await running_name(context, 7, "/home") == ""

@@ -197,6 +197,15 @@ class MessageOrchestrator:
             Path("data") / f"pending_progress_{settings.bot_id}.json"
         )
 
+    async def _running_name(
+        self, context: ContextTypes.DEFAULT_TYPE, user_id: int
+    ) -> str:
+        """The session name for the working banner."""
+        directory = context.user_data.get(
+            "current_directory", start_directory(self.settings)
+        )
+        return await running_name(context, user_id, directory)
+
     async def _open_progress(self, update: Update, text: str, **kwargs: Any):
         """Send a progress message and record it as in-flight."""
         msg = await update.message.reply_text(text, **kwargs)
@@ -1048,7 +1057,9 @@ class MessageOrchestrator:
             [[InlineKeyboardButton("Stop", callback_data=f"stop:{user_id}")]]
         )
         progress_msg = await self._open_progress(
-            update, working_line(running_name(context)), reply_markup=stop_kb
+            update,
+            working_line(await self._running_name(context, user_id)),
+            reply_markup=stop_kb,
         )
 
         # Register active request for stop callback
@@ -1099,7 +1110,7 @@ class MessageOrchestrator:
             reply_markup=stop_kb,
             draft_streamer=draft_streamer,
             interrupt_event=interrupt_event,
-            name=running_name(context),
+            name=await self._running_name(context, user_id),
         )
 
         # Independent typing heartbeat — stays alive even with no stream events
@@ -1287,7 +1298,9 @@ class MessageOrchestrator:
         interrupt_event = asyncio.Event()
         stop_kb = self._stop_keyboard(user_id)
         progress_msg = await self._open_progress(
-            update, working_line(running_name(context)), reply_markup=stop_kb
+            update,
+            working_line(await self._running_name(context, user_id)),
+            reply_markup=stop_kb,
         )
         self._active_requests[user_id] = ActiveRequest(
             user_id=user_id,
@@ -1344,7 +1357,7 @@ class MessageOrchestrator:
             start_time,
             reply_markup=stop_kb,
             interrupt_event=interrupt_event,
-            name=running_name(context),
+            name=await self._running_name(context, user_id),
         )
 
         heartbeat = self._start_typing_heartbeat(chat)
@@ -1447,7 +1460,9 @@ class MessageOrchestrator:
         interrupt_event = asyncio.Event()
         stop_kb = self._stop_keyboard(user_id)
         progress_msg = await self._open_progress(
-            update, working_line(running_name(context)), reply_markup=stop_kb
+            update,
+            working_line(await self._running_name(context, user_id)),
+            reply_markup=stop_kb,
         )
         self._active_requests[user_id] = ActiveRequest(
             user_id=user_id,
@@ -1543,7 +1558,7 @@ class MessageOrchestrator:
 
             if not interrupt_event.is_set():
                 await progress_msg.edit_text(
-                    working_line(running_name(context)), reply_markup=stop_kb
+                    working_line(await self._running_name(context, user_id)), reply_markup=stop_kb
                 )
             await self._handle_agentic_media_message(
                 update=update,
@@ -1613,7 +1628,7 @@ class MessageOrchestrator:
             start_time,
             reply_markup=stop_kb,
             interrupt_event=interrupt_event,
-            name=running_name(context),
+            name=await self._running_name(context, user_id),
         )
 
         heartbeat = self._start_typing_heartbeat(chat)

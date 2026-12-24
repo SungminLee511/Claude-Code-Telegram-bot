@@ -298,14 +298,19 @@ def working_line(name: str, elapsed: float = 0) -> str:
     return f"⏳ ({format_elapsed(elapsed)}) {name}".rstrip()
 
 
-def running_name(context) -> str:
+async def running_name(context, user_id: int, working_directory) -> str:
     """The name of the session about to run, as plain text."""
     session_id = context.user_data.get("claude_session_id")
-    if session_id:
-        return _name(_info_for(context, session_id))
-    # Without an id the last session may be picked up again, unless /new was
-    # used, so nothing is claimed then.
-    return "New session" if context.user_data.get("force_new_session") else ""
+    if not session_id and not context.user_data.get("force_new_session"):
+        # After a restart: the run will pick up the last session by itself.
+        try:
+            session_id = await context.bot_data[
+                "claude_integration"
+            ].resumable_session_id(user_id, working_directory)
+        except Exception as exc:  # decoration only
+            logger.debug("session_header: last session unknown", error=str(exc))
+            return ""
+    return _name(_info_for(context, session_id)) if session_id else "New session"
 
 
 def build_title(context, claude_response=None) -> Optional[str]:

@@ -316,6 +316,13 @@ class ClaudeIntegration:
             effort=effort,
         )
 
+    async def resumable_session_id(
+        self, user_id: int, working_directory: Path
+    ) -> Optional[str]:
+        """The session a message without a session id would continue."""
+        found = await self._find_resumable_session(user_id, working_directory)
+        return found.session_id if found else None
+
     async def _find_resumable_session(
         self,
         user_id: int,
