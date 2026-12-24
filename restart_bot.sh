@@ -16,6 +16,8 @@ set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR" || { echo "[restart_bot] ERROR: cannot cd to $SCRIPT_DIR"; exit 1; }
+# shellcheck source=bot_lib.sh
+. "$SCRIPT_DIR/bot_lib.sh"
 
 BOT_ID="${1:-${BOT_ID:-main}}"
 PYTHON_BIN="${PYTHON_BIN:-$SCRIPT_DIR/.venv/bin/python}"
@@ -35,18 +37,13 @@ else
 fi
 
 # Return PIDs belonging ONLY to this bot.
-matching_pids() {
-    if [ "$BOT_ID" = "main" ]; then
-        # bare `src.main`, excluding any --config-file process AND the codex
-        # bot (`src.main_codex`), which would otherwise match the substring.
-        pgrep -af "[s]rc\.main" 2>/dev/null \
-            | grep -v -- "--config-file" \
-            | grep -v "main_codex" \
-            | awk '{print $1}'
-    else
-        pgrep -f "[s]rc\.main.*--config-file[ =]*${ENV_FILE}" 2>/dev/null || true
-    fi
-}
+matching_pids() { bot_pids "$BOT_ID"; }
+
+if bot_is_agent "$BOT_ID"; then
+    echo "[restart_bot] '$BOT_ID' is run by launchd, restarting it there"
+    bot_agent_start "$BOT_ID" -k
+    exit
+fi
 
 echo "[restart_bot] (bot=$BOT_ID) Looking for existing process..."
 PIDS=$(matching_pids)

@@ -16,16 +16,22 @@ Three facts are needed per wake and all three are readable from `/proc`:
 
 The message is in the environment rather than the command line because
 `wake_after.sh` exports it to keep quoting safe, so `ps` alone cannot see it.
+
+macOS has no `/proc` and does not show another process's environment, so there
+the list comes from `ps`, and the message from a note the scripts leave in
+`<inject dir>/.pending/<pid>`.
 """
 
 from __future__ import annotations
 
 import os
 import re
+import subprocess
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 import structlog
 
@@ -37,6 +43,8 @@ _WAKE_RE = re.compile(r"firing wake after (\d+)s \(bot=([A-Za-z0-9_-]+)\)")
 # The marker wake_when.sh puts on its worker's command line ($0). The number is
 # the timeout, i.e. the latest moment the wake can fire.
 _COND_RE = re.compile(r"conditional wake \(bot=([A-Za-z0-9_-]+) timeout=(\d+)s\)")
+
+_PS_ROW_RE = re.compile(r"^ *(\d+) +((?:\d+-)?(?:\d+:)?\d+:\d\d) +", re.M)
 
 _PROC = Path("/proc")
 
@@ -96,6 +104,85 @@ def _read_message(proc_dir: Path) -> str:
     return _read_env(proc_dir, "WAKE_MESSAGE")
 
 
+def _parse(cmdline: str) -> Optional[Tuple[str, str, int]]:
+    """(kind, bot id, delay) if this command line is a wake's worker."""
+    timed = _WAKE_RE.search(cmdline)
+    if timed:
+        return "timed", timed.group(2), int(timed.group(1))
+    cond = _COND_RE.search(cmdline)
+    if cond:
+        return "conditional", cond.group(1), int(cond.group(2))
+    return None
+
+
+def _elapsed(text: str) -> int:
+    """Seconds in ps's etime format, `[[dd-]hh:]mm:ss`."""
+    days, _, clock = text.rpartition("-")
+    total = 0
+    for part in clock.split(":"):
+        total = total * 60 + int(part)
+    return total + int(days or 0) * 86400
+
+
+def _read_note(pid: int, notes: Path) -> Tuple[str, str]:
+    """(flag, message) the wake scripts left for this worker."""
+    try:
+        flag, _, message = (
+            (notes / str(pid)).read_bytes().decode("utf-8", "replace").partition("\0")
+        )
+    except OSError:
+        return "", ""
+    return flag, message
+
+
+def scan_ps(
+    bot_id: Optional[str] = None,
+    listing: Optional[str] = None,
+    notes: Optional[Path] = None,
+    now: Optional[float] = None,
+) -> List[PendingWake]:
+    """`scan` for systems without /proc (macOS)."""
+    if listing is None:
+        listing = subprocess.run(
+            ["ps", "-axww", "-o", "pid=,etime=,command="],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=5,
+        ).stdout
+    if notes is None:
+        notes = Path(os.environ.get("INJECT_DIR") or "/tmp/claude_inject") / ".pending"
+    if now is None:
+        now = time.time()
+
+    # The workers' scripts span lines and some versions of ps print them that
+    # way, so a process runs from one "pid etime" up to the next.
+    starts = list(_PS_ROW_RE.finditer(listing))
+    wakes: List[PendingWake] = []
+    for row, following in zip(starts, starts[1:] + [None]):
+        command = listing[row.end() : following.start() if following else None]
+        parsed = _parse(command)
+        if parsed is None:
+            continue
+        kind, found_bot, delay = parsed
+        if bot_id is not None and found_bot != bot_id:
+            continue
+        pid = int(row.group(1))
+        flag, message = _read_note(pid, notes)
+        wakes.append(
+            PendingWake(
+                pid=pid,
+                bot_id=found_bot,
+                message=message,
+                fires_at=now - _elapsed(row.group(2)) + delay,
+                kind=kind,
+                flag=flag,
+            )
+        )
+    wakes.sort(key=lambda w: w.fires_at)
+    return wakes
+
+
 def scan(bot_id: Optional[str] = None, proc: Path = _PROC) -> List[PendingWake]:
     """Return pending wakes, soonest first.
 
@@ -124,16 +211,10 @@ def scan(bot_id: Optional[str] = None, proc: Path = _PROC) -> List[PendingWake]:
             cmdline = (entry / "cmdline").read_bytes().decode("utf-8", "replace")
         except OSError:
             continue  # exited, or not ours to read
-        match = _WAKE_RE.search(cmdline)
-        kind = "timed"
-        if match:
-            delay, found_bot = int(match.group(1)), match.group(2)
-        else:
-            cond = _COND_RE.search(cmdline)
-            if not cond:
-                continue
-            kind = "conditional"
-            found_bot, delay = cond.group(1), int(cond.group(2))
+        parsed = _parse(cmdline)
+        if parsed is None:
+            continue
+        kind, found_bot, delay = parsed
         if bot_id is not None and found_bot != bot_id:
             continue
         try:
@@ -161,6 +242,8 @@ def scan(bot_id: Optional[str] = None, proc: Path = _PROC) -> List[PendingWake]:
 def scan_quietly(bot_id: Optional[str] = None) -> List[PendingWake]:
     """`scan` that never raises — it only ever decorates a message."""
     try:
+        if sys.platform == "darwin":
+            return scan_ps(bot_id)
         return scan(bot_id)
     except Exception as exc:
         logger.debug("pending_wakes: scan failed", error=str(exc))

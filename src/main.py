@@ -43,6 +43,10 @@ def setup_logging(debug: bool = False) -> None:
         stream=sys.stdout,
     )
 
+    # httpx logs every request URL, and Telegram puts the bot token in the URL.
+    for noisy in ("httpx", "httpcore"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+
     structlog.configure(
         processors=[
             structlog.stdlib.filter_by_level,

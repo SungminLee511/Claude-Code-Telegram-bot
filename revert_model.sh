@@ -9,11 +9,16 @@ cd "$(dirname "$0")"
 MODEL="${1:-claude-opus-5}"
 
 for f in .env bot2.env bot3.env; do
-  sed -i "s/^CLAUDE_MODEL=.*/CLAUDE_MODEL=${MODEL}/" "$f"
+  [ -f "$f" ] || continue
+  # `sed -i` takes different arguments on Linux and macOS, so go via a copy.
+  # Writing back with cat keeps the file's permissions (it holds secrets).
+  new="$(sed "s/^CLAUDE_MODEL=.*/CLAUDE_MODEL=${MODEL}/" "$f")"
+  printf '%s\n' "$new" | cat > "$f"
   echo "[revert] $f -> CLAUDE_MODEL=${MODEL}"
 done
 
 for b in bot2 bot3 main; do
+  if [ "$b" = main ]; then [ -f .env ] || continue; else [ -f "$b.env" ] || continue; fi
   echo "[revert] restarting $b ..."
   bash restart_bot.sh "$b" || echo "[revert] WARN: $b restart returned nonzero"
 done

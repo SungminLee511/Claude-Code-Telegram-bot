@@ -14,6 +14,8 @@ set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR" || { echo "[supervise] ERROR: cannot cd to $SCRIPT_DIR"; exit 1; }
+# shellcheck source=bot_lib.sh
+. "$SCRIPT_DIR/bot_lib.sh"
 
 BOTS_YAML="${BOTS_YAML:-$SCRIPT_DIR/bots.yaml}"
 PYTHON_BIN="${PYTHON_BIN:-$SCRIPT_DIR/.venv/bin/python}"
@@ -37,16 +39,12 @@ PY
 }
 
 # Is a given bot running? (mirror restart_bot.sh matching logic)
-is_running() {
-    local bid="$1"
-    if [ "$bid" = "main" ]; then
-        pgrep -af "[s]rc\.main" 2>/dev/null | grep -v -- "--config-file" | grep -v "main_codex" | grep -q .
-    else
-        pgrep -f "[s]rc\.main.*--config-file[ =]*${bid}\.env" >/dev/null 2>&1
-    fi
-}
+is_running() { [ -n "$(bot_pids "$1")" ]; }
 
-mapfile -t BOT_IDS < <(enabled_bot_ids)
+BOT_IDS=()
+while IFS= read -r bid; do
+    [ -n "$bid" ] && BOT_IDS+=("$bid")
+done < <(enabled_bot_ids)
 if [ "${#BOT_IDS[@]}" -eq 0 ]; then
     echo "[supervise] No enabled bots in $BOTS_YAML"
     exit 0
@@ -69,11 +67,12 @@ case "$ACTION" in
         ;;
     stop)
         for bid in "${BOT_IDS[@]}"; do
-            if [ "$bid" = "main" ]; then
-                PIDS=$(pgrep -af "[s]rc\.main" 2>/dev/null | grep -v -- "--config-file" | grep -v "main_codex" | awk '{print $1}')
-            else
-                PIDS=$(pgrep -f "[s]rc\.main.*--config-file[ =]*${bid}\.env" 2>/dev/null || true)
+            if bot_is_agent "$bid"; then
+                echo "[supervise] stopping '$bid' (launchd, until next login or start)"
+                bot_agent_stop "$bid"
+                continue
             fi
+            PIDS=$(bot_pids "$bid")
             if [ -n "$PIDS" ]; then
                 echo "[supervise] stopping '$bid' (PIDs: $PIDS)"
                 kill $PIDS 2>/dev/null || true

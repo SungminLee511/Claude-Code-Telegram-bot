@@ -38,3 +38,7 @@ See `.env.example` for all options. Required fields:
 | `TELEGRAM_BOT_USERNAME` | Bot username (no @) |
 | `APPROVED_DIRECTORY` | Working directory for Claude |
 | `ALLOWED_USERS` | Comma-separated Telegram user IDs |
+
+## macOS
+
+See [MACOS.md](MACOS.md).

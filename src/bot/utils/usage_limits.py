@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 import time
 import urllib.request
 from dataclasses import dataclass, field
@@ -51,6 +53,8 @@ def _default_credentials_path() -> Path:
 
 CREDENTIALS_PATH = _default_credentials_path()
 USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
+
+_KEYCHAIN_SERVICE = "Claude Code-credentials"
 
 _TIMEOUT = 5.0
 _CACHE_SECONDS = 60.0
@@ -95,9 +99,28 @@ class Usage:
 _cache: Optional[Tuple[float, Usage]] = None
 
 
+def _from_keychain() -> str:
+    """The same credentials JSON on macOS, where the CLI keeps it in Keychain.
+
+    macOS may ask once whether to allow this; until then it counts as unknown.
+    """
+    if sys.platform != "darwin":
+        return ""
+    try:
+        return subprocess.run(
+            ["security", "find-generic-password", "-w", "-s", _KEYCHAIN_SERVICE],
+            capture_output=True,
+            text=True,
+            timeout=_TIMEOUT,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 def _token(path: Path) -> Optional[str]:
     try:
-        data = json.loads(path.read_text())
+        raw = path.read_text() if path.exists() else _from_keychain()
+        data = json.loads(raw)
     except (OSError, json.JSONDecodeError):
         return None
     oauth = data.get("claudeAiOauth") if isinstance(data, dict) else None

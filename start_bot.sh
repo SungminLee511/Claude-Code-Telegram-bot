@@ -11,6 +11,8 @@ set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR" || { echo "[start_bot] ERROR: cannot cd to $SCRIPT_DIR"; exit 1; }
+# shellcheck source=bot_lib.sh
+. "$SCRIPT_DIR/bot_lib.sh"
 
 BOT_ID="${1:-${BOT_ID:-main}}"
 PYTHON_BIN="${PYTHON_BIN:-$SCRIPT_DIR/.venv/bin/python}"
@@ -26,6 +28,12 @@ else
         echo "[start_bot] ERROR: config file $ENV_FILE not found for bot '$BOT_ID'"
         exit 1
     fi
+fi
+
+if bot_is_agent "$BOT_ID"; then
+    echo "[start_bot] '$BOT_ID' is run by launchd, starting it there"
+    bot_agent_start "$BOT_ID"
+    exit
 fi
 
 echo "[start_bot] Starting '$BOT_ID' (log=$LOG_FILE)..."

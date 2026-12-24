@@ -66,6 +66,14 @@ nohup bash -c "
         echo \"[\$(date -u)] wrote \$DST\" >> ${LOG_FILE}
     fi
 " > /dev/null 2>&1 &
+WORKER_PID=$!
 
 disown
-echo "wake scheduled in ${DELAY}s (pid=$!, bot=${BOT_ID})"
+
+# What the bot shows in its list of pending wakes. Linux reads this from the
+# process itself; macOS hides that, so leave a note under the worker's pid.
+if [ "$(uname -s)" = "Darwin" ] || [ -n "${WAKE_NOTES:-}" ]; then
+    NOTES="${INJECT_DIR:-/tmp/claude_inject}/.pending"
+    ( umask 077; mkdir -p "$NOTES"; printf '%s\0%s' "" "$MESSAGE" > "$NOTES/$WORKER_PID" ) || true
+fi
+echo "wake scheduled in ${DELAY}s (pid=$WORKER_PID, bot=${BOT_ID})"
