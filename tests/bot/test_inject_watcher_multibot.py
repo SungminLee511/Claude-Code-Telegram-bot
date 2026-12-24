@@ -139,3 +139,18 @@ async def test_legacy_single_file_fires_for_main(tmp_path):
 def test_default_legacy_path_unchanged():
     # Regression: the legacy default must remain the historical global path.
     assert str(DEFAULT_INJECT_PATH) == "/tmp/claude_inject_message.json"
+
+
+def test_only_new_is_injected_as_a_command():
+    from telegram import Update
+    from telegram.ext import filters
+
+    from src.bot.inject_watcher import _build_synthetic_update_payload
+
+    def is_command(text):
+        payload = _build_synthetic_update_payload(chat_id=42, text=text)
+        return bool(filters.COMMAND.check_update(Update.de_json(payload, None)))
+
+    assert is_command("/new")
+    assert not is_command("/tmp/x.log is done")
+    assert not is_command("RELAY: next")

@@ -52,6 +52,13 @@ def _build_synthetic_update_payload(chat_id: int, text: str,
     if message_id is None:
         message_id = int(time.time() * 1000) % (2 ** 31)
     now = int(time.time())
+    # Telegram marks commands with an entity; without it /new is plain text and
+    # goes to Claude. Only /new: other wakes may start with a slash by chance.
+    command = (
+        {"entities": [{"type": "bot_command", "offset": 0, "length": len(text)}]}
+        if text == "/new"
+        else {}
+    )
     return {
         "update_id": int(time.time() * 1000) % (2 ** 31),
         "message": {
@@ -64,6 +71,7 @@ def _build_synthetic_update_payload(chat_id: int, text: str,
                 "first_name": first_name,
             },
             "text": text,
+            **command,
             # Marks this as a wake, not a person typing. A question waiting
             # on an answer must not swallow it: the relay would die and the
             # question would "answer" itself with "RELAY: proceed…".
