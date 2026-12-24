@@ -1,0 +1,8 @@
+{
+  "name": "tgbot-engines",
+  "private": true,
+  "description": "Programs the bot runs besides Claude Code",
+  "dependencies": {
+    "@openai/codex": "0.180.0"
+  }
+}

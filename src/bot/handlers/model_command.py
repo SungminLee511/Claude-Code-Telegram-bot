@@ -18,6 +18,7 @@ import structlog
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
+from ...engines.codex import is_codex_model
 from ..utils import models
 from .session_choice import SessionSetting
 
@@ -39,16 +40,45 @@ def bind_pending(context, session_id: Optional[str]) -> None:
     SETTING.bind_pending(context, session_id)
 
 
+def _codex(context):
+    """The GPT engine, or None when this bot has only Claude."""
+    integration = context.bot_data.get("claude_integration")
+    return getattr(getattr(integration, "sdk_manager", None), "codex", None)
+
+
+def _choices(context):
+    return models.choices(gpt=_codex(context) is not None)
+
+
+def _offered(context, choice) -> bool:
+    return choice is not None and choice in _choices(context)
+
+
+async def _probe(context, name: str):
+    """Whether this exact model can be used: (True/False/None, why not)."""
+    if not is_codex_model(name):
+        settings = context.bot_data.get("settings")
+        return await models.probe(name, getattr(settings, "claude_cli_path", None))
+    codex = _codex(context)
+    if codex is None:
+        return False, "this bot has no GPT"
+    try:
+        known = {m["model"] for m in await codex.models()}
+    except Exception as exc:
+        return None, str(exc)
+    return (True, "") if name.lower() in known else (False, "not in this account")
+
+
 def _listing(context) -> str:
     """The menu, marking whichever model is in force right now."""
     active = SETTING.effective(context)
     lines = ["🧠 <b>Model</b>", ""]
-    for choice in models.CHOICES:
+    for choice in _choices(context):
         mark = "▸" if choice.alias == active else " "
         lines.append(
             f"{mark} <code>{choice.alias}</code> — {html.escape(choice.note)}"
         )
-    if active and active not in {c.alias for c in models.CHOICES}:
+    if active and active not in {c.alias for c in _choices(context)}:
         lines.append(f"▸ <code>{html.escape(active)}</code> — typed name")
     lines.append("")
     lines.append(
@@ -62,7 +92,7 @@ def _keyboard(context) -> InlineKeyboardMarkup:
     """One button per family, the active one marked."""
     active = SETTING.effective(context)
     rows = []
-    for choice in models.CHOICES:
+    for choice in _choices(context):
         mark = "▸ " if choice.alias == active else ""
         rows.append(
             [
@@ -81,7 +111,7 @@ async def model_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
     alias = query.data.split(":", 1)[1]
     choice = models.resolve(alias)
-    if choice is None:
+    if not _offered(context, choice):
         await query.answer("Unknown model.")
         return
 
@@ -108,7 +138,7 @@ async def model_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     wanted = args[0].strip()
     checking = None
     choice = models.resolve(wanted)
-    if choice is not None:
+    if _offered(context, choice):
         model_id, label, warning = choice.alias, choice.alias, ""
     else:
         if not models.is_wellformed(wanted):
@@ -121,10 +151,7 @@ async def model_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         checking = await update.message.reply_text(
             f"🔎 Checking <code>{html.escape(wanted)}</code>…", parse_mode="HTML"
         )
-        settings = context.bot_data.get("settings")
-        ok, why = await models.probe(
-            wanted, getattr(settings, "claude_cli_path", None)
-        )
+        ok, why = await _probe(context, wanted)
         if ok is False:
             await _say(
                 checking, update,

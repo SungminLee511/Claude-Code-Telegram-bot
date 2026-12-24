@@ -32,7 +32,21 @@ CHOICES = (
     ModelChoice("haiku", "latest Haiku — fastest, cheapest"),
 )
 
-_BY_ALIAS = {c.alias: c for c in CHOICES}
+# Offered only by a bot that has the Codex program (CODEX_CLI_PATH).
+GPT_CHOICES = (
+    ModelChoice("astra", "latest GPT Astra — OpenAI's strongest"),
+    ModelChoice("sol", "latest GPT Sol — fast, everyday work"),
+    ModelChoice("terra", "latest GPT Terra — efficient, good with images"),
+    ModelChoice("luna", "latest GPT Luna — fastest, cheapest"),
+)
+
+_BY_ALIAS = {c.alias: c for c in CHOICES + GPT_CHOICES}
+
+
+def choices(gpt: bool) -> Tuple[ModelChoice, ...]:
+    """The buttons to show."""
+    return CHOICES + GPT_CHOICES if gpt else CHOICES
+
 
 # Letters, digits and the punctuation real model ids use (``claude-opus-5-5``,
 # ``opus[1m]``). Anything else is not a model name and never reaches the CLI.

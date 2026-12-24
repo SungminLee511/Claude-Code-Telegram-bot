@@ -75,6 +75,19 @@ class Settings(BaseSettings):
     claude_cli_path: Optional[str] = Field(
         None, description="Path to Claude CLI executable"
     )
+    # GPT, through OpenAI's Codex program. Unset: this bot is Claude only.
+    codex_cli_path: Optional[str] = Field(
+        None, description="Path to the Codex program; enables GPT models"
+    )
+    codex_home: str = Field(
+        "engines/codex-home",
+        description="Codex's own folder for this bot (sessions, its own login)",
+    )
+    codex_shared_auth: str = Field(
+        "~/.codex/auth.json",
+        description="Login of the ChatGPT app, read (never written) when "
+        "codex_home has none",
+    )
     anthropic_api_key: Optional[SecretStr] = Field(
         None,
         description="Anthropic API key for SDK (optional if CLI logged in)",

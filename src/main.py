@@ -18,6 +18,7 @@ from src.claude import (
     SessionManager,
 )
 from src.claude.sdk_integration import ClaudeSDKManager
+from src.engines.setup import build as build_engines
 from src.config.features import FeatureFlags
 from src.config.settings import Settings
 from src.exceptions import ConfigurationError
@@ -185,7 +186,7 @@ async def create_application(config: Settings) -> Dict[str, Any]:
 
     claude_integration = ClaudeIntegration(
         config=config,
-        sdk_manager=sdk_manager,
+        sdk_manager=build_engines(config, sdk_manager),
         session_manager=session_manager,
     )
 

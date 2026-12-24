@@ -145,7 +145,9 @@ def get_index(context: ContextTypes.DEFAULT_TYPE) -> SessionIndex:
         settings = context.bot_data.get("settings")
         bot_id = getattr(settings, "bot_id", "main") if settings else "main"
         cache_path = Path("data") / f"session_index_{bot_id}.json"
-        index = SessionIndex(cache_path=cache_path)
+        index = SessionIndex(
+            cache_path=cache_path, chats_dir=Path("data") / f"chats_{bot_id}"
+        )
         context.bot_data[_INDEX_KEY] = index
     return index
 

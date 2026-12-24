@@ -361,6 +361,26 @@ def render(usage: Usage, now: Optional[float] = None) -> Optional[str]:
     return "\n".join(lines)
 
 
+def render_gpt(limits: Optional[dict], now: Optional[float] = None) -> Optional[str]:
+    """The ChatGPT plan's windows, in the same form, from Codex's `rateLimits`."""
+    now = time.time() if now is None else now
+    lines: List[str] = []
+    for key in ("primary", "secondary"):
+        window = (limits or {}).get(key)
+        if not isinstance(window, dict) or window.get("usedPercent") is None:
+            continue
+        seconds = float(window.get("windowDurationMins") or 0) * 60
+        percent, resets = float(window["usedPercent"]), window.get("resetsAt")
+        if resets and resets <= now:  # has reopened since we last heard
+            percent, resets = 0.0, None
+        long = seconds > 24 * 3600
+        name = "week" if seconds == SEVEN_DAYS else f"{seconds / 3600:.0f}h"
+        text = _window(f"GPT {name}", percent, resets, seconds, long, now)
+        if text:
+            lines.append(text)
+    return "\n".join(lines) or None
+
+
 def line(path: Path = CREDENTIALS_PATH) -> Optional[str]:
     """The banner's usage line, or None when it cannot be worked out."""
     try:

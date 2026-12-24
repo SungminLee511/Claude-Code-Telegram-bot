@@ -238,9 +238,13 @@ class SessionIndex:
         self,
         cache_path: Path,
         projects_dir: Optional[Path] = None,
+        chats_dir: Optional[Path] = None,
     ):
         self.cache_path = Path(cache_path)
         self.projects_dir = Path(projects_dir or claude_config_dir() / "projects")
+        # Chats with other programs, in the same format (see engines/router.py).
+        # One that Claude has a transcript of is listed by that.
+        self.chats_dir = Path(chats_dir) if chats_dir else None
         self._cache: Dict[str, SessionInfo] = {}
         self._loaded = False
 
@@ -276,9 +280,17 @@ class SessionIndex:
     # --- scanning ----------------------------------------------------------
 
     def _transcript_paths(self) -> List[Path]:
-        if not self.projects_dir.is_dir():
-            return []
-        return sorted(self.projects_dir.glob("*/*.jsonl"))
+        found = []
+        if self.projects_dir.is_dir():
+            found = sorted(self.projects_dir.glob("*/*.jsonl"))
+        if self.chats_dir is not None and self.chats_dir.is_dir():
+            known = {path.stem for path in found}
+            found += [
+                path
+                for path in sorted(self.chats_dir.glob("*.jsonl"))
+                if path.stem not in known
+            ]
+        return found
 
     def refresh(self) -> List[SessionInfo]:
         """Rescan transcripts (incrementally) and return them, newest first."""
@@ -323,6 +335,8 @@ class SessionIndex:
         info = self._cache.get(session_id)
         if info is None:
             matches = list(self.projects_dir.glob(f"*/{session_id}.jsonl"))
+            if not matches and self.chats_dir is not None:
+                matches = list(self.chats_dir.glob(f"{session_id}.jsonl"))
             if not matches:
                 return None
             info = SessionInfo(session_id=session_id, path=str(matches[0]))
@@ -397,3 +411,46 @@ def tail_messages(path: Path, limit: int = 10) -> List[Dict[str, str]]:
         out.append({"role": rtype, "text": text, "ts": record.get("timestamp", "")})
 
     return out[-limit:]
+
+
+def transcript_turns(path: Path, chunk: int = 4 * 1024 * 1024) -> List[Dict[str, str]]:
+    """The newest messages of a transcript, in full, oldest first.
+
+    Only text: what the user wrote and what was answered, not the steps between.
+    Consecutive answers of one turn are joined.
+    """
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - chunk))
+            lines = handle.read().split(b"\n")
+    except OSError:
+        return []
+    if size > chunk:
+        lines = lines[1:]  # cut in the middle
+
+    out: List[Dict[str, str]] = []
+    for raw in lines:
+        if not raw or not _TYPE_RE.search(raw):
+            continue
+        try:
+            record = json.loads(raw)
+        except ValueError:
+            continue
+        role = record.get("type")
+        if role not in ("user", "assistant") or record.get("isSidechain"):
+            continue
+        if role == "user" and not _is_real_user_turn(record):
+            continue
+        message = record.get("message")
+        if not isinstance(message, dict):
+            continue
+        text = _extract_text(message.get("content")).strip()
+        if not text:
+            continue
+        if role == "assistant" and out and out[-1]["role"] == "assistant":
+            out[-1]["text"] += "\n\n" + text
+        else:
+            out.append({"role": role, "text": text})
+    return out

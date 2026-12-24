@@ -85,6 +85,19 @@ def _started_text(info, now: Optional[float] = None) -> Optional[str]:
     return moment.strftime("%b %d %H:%M")
 
 
+def _gpt_usage_line(codex) -> Optional[str]:
+    """The same for the ChatGPT plan, when this bot has GPT."""
+    if codex is None:
+        return None
+    try:
+        from . import usage_limits
+
+        return usage_limits.render_gpt(codex.limits)
+    except Exception as exc:  # decoration only
+        logger.debug("session_header: GPT usage failed", error=str(exc))
+        return None
+
+
 def _usage_line() -> Optional[str]:
     """How much of the 5-hour and weekly limits is spent, as meters.
 
@@ -295,7 +308,10 @@ def build_header(context, claude_response=None) -> Optional[str]:
     effort = _effort_label(context)
 
     header = f"<b>{_esc(title)}</b>\n   {detail_line(size, model, effort, bot_id)}"
-    usage = _usage_line()
+    codex = getattr(getattr(claude_integration, "sdk_manager", None), "codex", None)
+    usage = "\n".join(
+        text for text in (_usage_line(), _gpt_usage_line(codex)) if text
+    )
     if usage:
         # One limit per line, each indented to sit under the detail line.
         body = "\n".join(f"   {_esc(line)}" for line in usage.splitlines())

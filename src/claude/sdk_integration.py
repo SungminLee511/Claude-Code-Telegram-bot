@@ -269,6 +269,10 @@ class StreamUpdate:
 
         return False
 
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+_TGBOT_PATH = re.compile(r"~/Documents/TELEGRAM_HOME/tgbot(?![\w-])")
+
 # Tools that need an interactive UI the bot cannot draw. Asking over Telegram
 # means asking in plain text, so these are denied with an instruction the model
 # can act on rather than left to time out and return nothing.
@@ -406,16 +410,8 @@ class ClaudeSDKManager:
             return "mcp" not in msg  # "server" alone is too broad
         return False
 
-    def _build_options(
-        self,
-        working_directory: Path,
-        stderr_callback: Callable[[str], None],
-        include_partial_messages: bool,
-        model: Optional[str] = None,
-        effort: Optional[str] = None,
-        ask_user: Optional[Any] = None,
-    ) -> ClaudeAgentOptions:
-        """The options every call shares, whatever it is for."""
+    def instructions(self, working_directory: Path) -> str:
+        """What every session is told at the start, whichever model runs it."""
         # Build system prompt, loading the bot's instructions file
         # (CLAUDE_MD_FILENAME, default CLAUDE_TELEGRAM.md) from the working
         # directory if present. Plain CLAUDE.md is NOT read for bot
@@ -449,6 +445,24 @@ class ClaudeSDKManager:
                 "project instructions",
                 path=str(claude_md_path),
             )
+        # The file names the main copy of this repo. A second copy has an
+        # outbox and scripts of its own.
+        if REPO_ROOT.name != "tgbot":
+            own = f"~/Documents/TELEGRAM_HOME/{REPO_ROOT.name}"
+            base_prompt = _TGBOT_PATH.sub(own, base_prompt)
+        return base_prompt
+
+    def _build_options(
+        self,
+        working_directory: Path,
+        stderr_callback: Callable[[str], None],
+        include_partial_messages: bool,
+        model: Optional[str] = None,
+        effort: Optional[str] = None,
+        ask_user: Optional[Any] = None,
+    ) -> ClaudeAgentOptions:
+        """The options every call shares, whatever it is for."""
+        base_prompt = self.instructions(working_directory)
 
         # When DISABLE_TOOL_VALIDATION=true, pass None for allowed/disallowed
         # tools so the SDK does not restrict tool usage (e.g. MCP tools).
