@@ -39,7 +39,7 @@ from .utils.draft_streamer import DraftStreamer, generate_draft_id
 from .utils.durations import format_elapsed
 from .utils.html_format import escape_html
 from .utils import outbox, uploads, usage_limits
-from .handlers import effort_command, model_command
+from .handlers import effort_command, model_command, orchestrator_command
 from .utils.progress_registry import ProgressRegistry
 from .utils.session_header import attach_header
 
@@ -267,6 +267,7 @@ class MessageOrchestrator:
             ("repo", self.agentic_repo),
             ("model", model_command.model_command),
             ("effort", effort_command.effort_command),
+            ("orchestrator", orchestrator_command.orchestrator_command),
             ("restart", admin_command.restart_command),
             ("btw", self.agentic_btw),
             ("tell", self.agentic_tell),
@@ -396,6 +397,7 @@ class MessageOrchestrator:
             BotCommand("tell", "Pass a message into the running work"),
             BotCommand("model", "Choose the model for this session"),
             BotCommand("effort", "Set thinking effort for this session"),
+            BotCommand("orchestrator", "Let this model lead others"),
             BotCommand("login", "Sign in to Claude again"),
             BotCommand("restart", "Restart the bot"),
         ]

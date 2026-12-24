@@ -1,0 +1,3 @@
+#!/bin/bash
+# Start and manage background workers; see src/engines/workers.py.
+cd "$(dirname "$0")" && exec .venv/bin/python -W ignore -m src.engines.workers "$@"

@@ -41,6 +41,7 @@ from .exceptions import (
     ClaudeTimeoutError,
 )
 from .monitor import _is_claude_internal_path, check_bash_directory_boundary
+from ..engines.workers import extra_instructions
 from .steering import LATE_MESSAGE_WAIT_SECONDS, Steering
 
 logger = structlog.get_logger()
@@ -450,7 +451,7 @@ class ClaudeSDKManager:
         if REPO_ROOT.name != "tgbot":
             own = f"~/Documents/TELEGRAM_HOME/{REPO_ROOT.name}"
             base_prompt = _TGBOT_PATH.sub(own, base_prompt)
-        return base_prompt
+        return base_prompt + extra_instructions(self.config)
 
     def _build_options(
         self,

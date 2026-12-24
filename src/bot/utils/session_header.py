@@ -317,6 +317,14 @@ def build_header(context, claude_response=None) -> Optional[str]:
         body = "\n".join(f"   {_esc(line)}" for line in usage.splitlines())
         header = f"{header}\n{body}"
     try:
+        from ...engines import workers
+
+        busy = workers.banner(bot_id)
+        if busy:
+            header = f"{header}\n{_esc(busy)}"
+    except Exception as exc:  # decoration only
+        logger.debug("session_header: workers failed", error=str(exc))
+    try:
         wakes = _wake_lines(bot_id)
     except Exception as exc:  # the wake list must never cost us the banner
         logger.debug("session_header: wake scan failed", error=str(exc))

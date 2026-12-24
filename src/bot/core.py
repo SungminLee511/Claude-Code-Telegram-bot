@@ -255,6 +255,14 @@ class ClaudeCodeBot:
                 # they sit in the chat spinning forever.
                 await self._clear_stale_progress()
 
+                # Workers that ended without a word, say with the computer.
+                from ..engines import workers
+
+                try:
+                    await asyncio.to_thread(workers.report_dead, self.settings.bot_id)
+                except Exception as exc:
+                    logger.warning("Looking for dead workers failed", error=str(exc))
+
                 # Self-wake hook: watch a file for synthetic user messages.
                 # Lets nohup'd bash scripts (e.g. long-running experiments)
                 # send themselves a wake-up message via JSON file drop.
