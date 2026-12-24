@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 REPO = Path(__file__).resolve().parents[2]
-MAX_AT_ONCE = 4  # this Mac has 8 GB of memory
+MAX_AT_ONCE = 4  # of all bots together; this Mac has 8 GB of memory
 WAKE_CHARS = 8000
 RECONNECT_TRIES = 120
 RECONNECT_WAIT_SECONDS = 30
@@ -64,7 +64,7 @@ the user's wishes. A second opinion from the other company's model is worth it \
 for risky work.
 - A worker knows nothing of this chat. Its task must stand alone: goal, \
 folders, what is known, limits the user set, how to check, what to report.
-- At most {most} at once. Two workers must never edit the same folder at the same \
+- At most {most} at once, those of other bots included. Two workers must never edit the same folder at the same \
 time: give each its own folder, branch or git worktree.
 - `start` and `tell` return at once. Then tell the user in a line or two who does \
 what, and end your turn. You are woken with the answer when a worker finishes: no \
@@ -223,7 +223,9 @@ def report_dead(bot: str) -> None:
 
 def _launch(bot: str, state: Dict[str, Any]) -> None:
     folder = root(bot) / state["name"]
-    busy = [s for s in everyone(bot) if s["status"] == "working"]
+    # Of all bots together: they share the computer.
+    bots = [p.name[len("workers_") :] for p in (REPO / "data").glob("workers_*")]
+    busy = [s for b in bots for s in everyone(b) if s["status"] == "working"]
     if len(busy) >= MAX_AT_ONCE:
         raise WorkerError(
             f"{len(busy)} workers are busy, the most allowed; wait for one to finish"
