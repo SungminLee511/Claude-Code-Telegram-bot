@@ -35,6 +35,9 @@ class StopAwareUpdateProcessor(BaseUpdateProcessor):
     # that turn holds would deadlock the bot until the question times out.
     _PRIORITY_PREFIXES = ("stop:", "ask:")
 
+    # Commands made to be used *while* a request is running.
+    _PRIORITY_COMMANDS = frozenset({"/btw", "/tell"})
+
     def __init__(self) -> None:
         # High limit so priority callbacks are never blocked by semaphore
         super().__init__(max_concurrent_updates=256)
@@ -44,7 +47,7 @@ class StopAwareUpdateProcessor(BaseUpdateProcessor):
     def _is_priority_callback(cls, update: object) -> bool:
         """Whether this update must skip the queue.
 
-        Two kinds do. A `stop:` or `ask:` tap, because the turn holding the
+        Three kinds do. /btw and /tell, which exist to be used during a turn. A `stop:` or `ask:` tap, because the turn holding the
         lock is the very thing waiting on it. And a typed message while a
         question is open, for the same reason: it *is* the answer, so making
         it wait for the turn to end would deliver it minutes late, as a new
@@ -59,6 +62,10 @@ class StopAwareUpdateProcessor(BaseUpdateProcessor):
 
         message = update.effective_message
         if message is not None and message.text and message.via_bot is None:
+            command = message.text.split(maxsplit=1)[0].split("@", 1)[0].lower()
+            if command in cls._PRIORITY_COMMANDS:
+                return True
+
             from .utils.ask_user import pending_count
 
             return pending_count() > 0

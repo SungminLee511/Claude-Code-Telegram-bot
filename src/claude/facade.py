@@ -14,6 +14,7 @@ from ..config.settings import Settings
 from .exceptions import ClaudeTimeoutError
 from .sdk_integration import ClaudeResponse, ClaudeSDKManager, StreamUpdate
 from .session import SessionManager
+from .steering import Steering
 
 logger = structlog.get_logger()
 
@@ -67,6 +68,7 @@ class ClaudeIntegration:
         model: Optional[str] = None,
         effort: Optional[str] = None,
         ask_user: Optional[Any] = None,
+        steering: Optional[Steering] = None,
     ) -> ClaudeResponse:
         """Run Claude Code command with full integration.
 
@@ -124,6 +126,7 @@ class ClaudeIntegration:
                     model=model,
                     effort=effort,
                     ask_user=ask_user,
+                    steering=steering,
                 )
             except (asyncio.TimeoutError, ClaudeTimeoutError):
                 # Wall-clock timeout — the session is still healthy on Claude's
@@ -176,6 +179,7 @@ class ClaudeIntegration:
                                 model=model,
                                 effort=effort,
                                 ask_user=ask_user,
+                                steering=steering,
                             )
                             logger.info(
                                 "Recovered session after subprocess kill",
@@ -220,6 +224,8 @@ class ClaudeIntegration:
                         images=images,
                         model=model,
                         effort=effort,
+                        ask_user=ask_user,
+                        steering=steering,
                     )
 
             # Update session (assigns real session_id for new sessions)
@@ -266,6 +272,7 @@ class ClaudeIntegration:
         model: Optional[str] = None,
         effort: Optional[str] = None,
         ask_user: Optional[Any] = None,
+        steering: Optional[Steering] = None,
     ) -> ClaudeResponse:
         """Execute command via SDK."""
         return await self.sdk_manager.execute_command(
@@ -279,6 +286,34 @@ class ClaudeIntegration:
             model=model,
             effort=effort,
             ask_user=ask_user,
+            steering=steering,
+        )
+
+    async def ask_aside(
+        self,
+        question: str,
+        working_directory: Path,
+        user_id: int,
+        session_id: Optional[str] = None,
+        model: Optional[str] = None,
+        effort: Optional[str] = None,
+    ) -> Optional[str]:
+        """Answer a side question without touching the session it is about.
+
+        Falls back to the session the next message would resume. None when
+        there is no session to ask.
+        """
+        if not session_id:
+            existing = await self._find_resumable_session(user_id, working_directory)
+            if existing is None:
+                return None
+            session_id = existing.session_id
+        return await self.sdk_manager.ask_aside(
+            question=question,
+            working_directory=working_directory,
+            session_id=session_id,
+            model=model,
+            effort=effort,
         )
 
     async def _find_resumable_session(

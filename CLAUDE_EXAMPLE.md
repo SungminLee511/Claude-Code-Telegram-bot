@@ -268,5 +268,6 @@ AskUserQuestion works over Telegram (rendered as buttons, plus an "Other" button
 Handled by the bot, not by Claude (user-side; mention when relevant):
 - `/new` — fresh session. `/sessions` — browse/switch sessions.
 - `/model` — pick model for this session. `/effort` — set thinking effort for this session.
+- `/btw <question>` — ask on the side while a run is going (answered by a read-only throwaway copy; the run never sees it). `/tell <message>` — pass a message into the running work, read at the next pause.
 - `/rename` — rename this session (forwarded to Claude Code).
 - `/restart` — restart the bot. `/start` — start. Hidden but typable: `/status`, `/verbose`, `/repo`.

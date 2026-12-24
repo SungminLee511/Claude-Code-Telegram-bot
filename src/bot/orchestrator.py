@@ -32,6 +32,7 @@ from telegram.ext import (
 )
 
 from ..claude.sdk_integration import StreamUpdate
+from ..claude.steering import Steering
 from ..config.settings import Settings
 from .utils.draft_streamer import DraftStreamer, generate_draft_id
 from .utils.durations import format_elapsed
@@ -128,6 +129,7 @@ class ActiveRequest:
     interrupt_event: asyncio.Event = field(default_factory=asyncio.Event)
     interrupted: bool = False
     progress_msg: Any = None  # telegram Message object
+    steering: Steering = field(default_factory=Steering)  # takes /tell messages
 
 
 # An empty reply from Claude is retried with a wake after this many seconds.
@@ -174,6 +176,7 @@ class MessageOrchestrator:
         self.settings = settings
         self.deps = deps
         self._active_requests: Dict[int, ActiveRequest] = {}
+        self._asides: set[int] = set()  # users with a /btw being answered
         self._known_commands: frozenset[str] = frozenset()
         self.progress_registry = ProgressRegistry(
             Path("data") / f"pending_progress_{settings.bot_id}.json"
@@ -252,6 +255,8 @@ class MessageOrchestrator:
             ("model", model_command.model_command),
             ("effort", effort_command.effort_command),
             ("restart", admin_command.restart_command),
+            ("btw", self.agentic_btw),
+            ("tell", self.agentic_tell),
         ]
 
         # Derive known commands dynamically — avoids drift when new commands are added
@@ -373,6 +378,8 @@ class MessageOrchestrator:
             BotCommand("sessions", "Browse and switch sessions"),
                 # Claude's own command, forwarded through: not a bot handler.
             BotCommand("rename", "Rename this session"),
+            BotCommand("btw", "Ask on the side, without stopping the work"),
+            BotCommand("tell", "Pass a message into the running work"),
             BotCommand("model", "Choose the model for this session"),
             BotCommand("effort", "Set thinking effort for this session"),
             BotCommand("restart", "Restart the bot"),
@@ -1014,6 +1021,7 @@ class MessageOrchestrator:
                 interrupt_event=interrupt_event,
                 model=model_command.current_model_id(context),
                 effort=effort_command.current_effort(context),
+                steering=self._steering_for(user_id),
                 ask_user=self._make_asker(update),
             )
 
@@ -1248,6 +1256,7 @@ class MessageOrchestrator:
                 interrupt_event=interrupt_event,
                 model=model_command.current_model_id(context),
                 effort=effort_command.current_effort(context),
+                steering=self._steering_for(user_id),
             )
 
             if force_new:
@@ -1506,6 +1515,7 @@ class MessageOrchestrator:
                 interrupt_event=interrupt_event,
                 model=model_command.current_model_id(context),
                 effort=effort_command.current_effort(context),
+                steering=self._steering_for(user_id),
             )
         finally:
             heartbeat.cancel()
@@ -1683,6 +1693,134 @@ class MessageOrchestrator:
             parse_mode="HTML",
             reply_markup=reply_markup,
         )
+
+    def _steering_for(self, user_id: int) -> Optional[Steering]:
+        """The running request's /tell inbox."""
+        active = self._active_requests.get(user_id)
+        return active.steering if active else None
+
+    @staticmethod
+    def _command_text(update: Update) -> str:
+        """Everything after the command, line breaks included."""
+        parts = (update.message.text or "").split(maxsplit=1)
+        return parts[1].strip() if len(parts) > 1 else ""
+
+    async def agentic_tell(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        """Pass a message into the running work; it joins at the next pause.
+
+        Runs beside the request it is aimed at (see update_processor). With
+        nothing running it becomes an ordinary message.
+        """
+        text = self._command_text(update)
+        if not text:
+            await update.message.reply_text(
+                "Usage: /tell <message>\nPasses it into the running work."
+            )
+            return
+
+        steering = self._steering_for(update.effective_user.id)
+        seen = await steering.send(text) if steering else None
+        if seen is None:
+            self._spawn_wake(update, 0, text)
+            await update.message.reply_text(
+                "Nothing is running to pass this to, so I'm sending it as a "
+                "normal message."
+            )
+            return
+
+        note = await update.message.reply_text(
+            "📨 Passed on. It will be read at the next pause between steps."
+        )
+        if await seen:
+            result = "👀 Read by the running work."
+        else:
+            result = (
+                "⚠️ The work ended before reading this. Send it again as a "
+                "normal message if you still want it."
+            )
+        try:
+            await note.edit_text(result)
+        except Exception as exc:
+            logger.debug("Could not update the /tell note", error=str(exc))
+
+    async def agentic_btw(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        """Answer a side question from a throwaway copy of the session.
+
+        Runs beside the main request and never writes to its session.
+        """
+        user_id = update.effective_user.id
+        question = self._command_text(update)
+        if not question:
+            await update.message.reply_text(
+                "Usage: /btw <question>\n"
+                "Answers on the side without stopping the running work."
+            )
+            return
+        if user_id in self._asides:
+            await update.message.reply_text(
+                "Still answering your last /btw. Try again when it's done."
+            )
+            return
+        claude_integration = context.bot_data.get("claude_integration")
+        if not claude_integration:
+            await update.message.reply_text("Claude integration not available.")
+            return
+
+        from .utils.formatting import FormattedMessage, ResponseFormatter
+
+        self._asides.add(user_id)
+        heartbeat = self._start_typing_heartbeat(update.message.chat)
+        try:
+            # A running request knows its own session, which may be newer than
+            # the one on record (first message after /new).
+            steering = self._steering_for(user_id)
+            session_id = (steering.session_id if steering else None) or (
+                context.user_data.get("claude_session_id")
+            )
+            answer = await claude_integration.ask_aside(
+                question=question,
+                working_directory=context.user_data.get(
+                    "current_directory", self.settings.approved_directory
+                ),
+                user_id=user_id,
+                session_id=session_id,
+                model=model_command.current_model_id(context),
+                effort=effort_command.current_effort(context),
+            )
+            if answer is None:
+                messages = [FormattedMessage("There is no session to ask about yet.")]
+            else:
+                messages = ResponseFormatter(self.settings).format_claude_response(
+                    f"💬 {answer or '(no answer)'}"
+                )
+        except Exception as exc:
+            logger.error("Side question failed", error=str(exc), user_id=user_id)
+            messages = [
+                FormattedMessage(
+                    f"Side question failed: {str(exc)[:300]}\n"
+                    "The main work is not affected.",
+                    parse_mode=None,
+                )
+            ]
+        finally:
+            heartbeat.cancel()
+            self._asides.discard(user_id)
+
+        for message in messages:
+            if not (message.text or "").strip():
+                continue
+            try:
+                await update.message.reply_text(
+                    message.text,
+                    parse_mode=message.parse_mode,
+                    reply_to_message_id=update.message.message_id,
+                )
+            except Exception:
+                await update.message.reply_text(message.text)
 
     async def _handle_stop_callback(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE

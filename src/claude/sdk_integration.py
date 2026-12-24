@@ -15,6 +15,7 @@ from claude_agent_sdk import (
     CLIConnectionError,
     CLIJSONDecodeError,
     CLINotFoundError,
+    HookMatcher,
     Message,
     PermissionResultAllow,
     PermissionResultDeny,
@@ -39,6 +40,7 @@ from .exceptions import (
     ClaudeTimeoutError,
 )
 from .monitor import _is_claude_internal_path, check_bash_directory_boundary
+from .steering import LATE_MESSAGE_WAIT_SECONDS, Steering
 
 logger = structlog.get_logger()
 
@@ -48,6 +50,42 @@ TURN_LIMIT_MSG = (
     "Say 'continue' to resume where it left off."
 )
 TASK_COMPLETED_MSG = "✅ Task completed. Tools used: {tools_summary}"
+
+# Side questions (/btw): what the throwaway copy may use, and its limits.
+ASIDE_TOOLS = frozenset({"Read", "Glob", "Grep"})
+ASIDE_TIMEOUT_SECONDS = 300
+ASIDE_MAX_TURNS = 20
+ASIDE_PROMPT = (
+    "[Side question from the user. You are a temporary read-only copy of this "
+    "session, and your answer is not saved to it. The main run carries on "
+    "separately: do not continue or redo its task. If its last step looks "
+    "unfinished or interrupted here, that is only because this copy was taken "
+    "mid-step: say it is still running, not that it was interrupted. "
+    "Only Read, Glob and Grep work. Answer briefly, from what you already "
+    "know when you can.]\n\n{question}"
+)
+
+
+async def _deny_unless_read_only(
+    hook_input: Any, _tool_use_id: Optional[str], _context: Any
+) -> Dict[str, Any]:
+    """PreToolUse hook that limits a side question to reading.
+
+    A hook rather than a shorter tool list: changing the list would change the
+    start of the request and lose the prompt cache for the whole conversation.
+    """
+    if hook_input.get("tool_name") in ASIDE_TOOLS:
+        return {}
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": (
+                "This is a read-only side question. Only Read, Glob and Grep "
+                "are available."
+            ),
+        }
+    }
 
 
 @dataclass
@@ -338,6 +376,152 @@ class ClaudeSDKManager:
             return "mcp" not in msg  # "server" alone is too broad
         return False
 
+    def _build_options(
+        self,
+        working_directory: Path,
+        stderr_callback: Callable[[str], None],
+        include_partial_messages: bool,
+        model: Optional[str] = None,
+        effort: Optional[str] = None,
+        ask_user: Optional[Any] = None,
+    ) -> ClaudeAgentOptions:
+        """The options every call shares, whatever it is for."""
+        # Build system prompt, loading the bot's instructions file
+        # (CLAUDE_MD_FILENAME, default CLAUDE_TELEGRAM.md) from the working
+        # directory if present. Plain CLAUDE.md is NOT read for bot
+        # sessions: it stays for Claude Code used directly.
+        base_prompt = (
+            f"All file operations must stay within {working_directory}. "
+            "Use relative paths."
+        )
+        md_name = getattr(self.config, "claude_md_filename", None) or (
+            "CLAUDE_TELEGRAM.md"
+        )
+        claude_md_path = Path(working_directory) / md_name
+        if claude_md_path.exists():
+            base_prompt += "\n\n" + claude_md_path.read_text(encoding="utf-8")
+            logger.info(
+                "Loaded instructions file into system prompt",
+                path=str(claude_md_path),
+            )
+        else:
+            logger.warning(
+                "Instructions file not found; bot session has no "
+                "project instructions",
+                path=str(claude_md_path),
+            )
+
+        # When DISABLE_TOOL_VALIDATION=true, pass None for allowed/disallowed
+        # tools so the SDK does not restrict tool usage (e.g. MCP tools).
+        if self.config.disable_tool_validation:
+            sdk_allowed_tools = None
+            sdk_disallowed_tools = None
+        else:
+            sdk_allowed_tools = self.config.claude_allowed_tools
+            sdk_disallowed_tools = self.config.claude_disallowed_tools
+
+        # Build Claude Agent options
+        options = ClaudeAgentOptions(
+            max_turns=self.config.claude_max_turns,
+            model=model or self.config.claude_model or None,
+            effort=effort or self.config.claude_effort or None,
+            # Replay the resumed history into a *new* session id instead
+            # of appending to the old one, leaving the original intact.
+            # One Read of a screenshot exceeds the SDK's 1 MB default and
+            # kills the transport for the whole turn.
+            max_buffer_size=self.config.claude_max_buffer_mb * 1024 * 1024,
+            max_budget_usd=self.config.claude_max_cost_per_request,
+            cwd=str(working_directory),
+            allowed_tools=sdk_allowed_tools,
+            disallowed_tools=sdk_disallowed_tools,
+            cli_path=self.config.claude_cli_path or None,
+            include_partial_messages=include_partial_messages,
+            sandbox={
+                "enabled": self.config.sandbox_enabled,
+                "autoAllowBashIfSandboxed": True,
+                "excludedCommands": self.config.sandbox_excluded_commands or [],
+            },
+            system_prompt=base_prompt,
+            # Empty list -> "--setting-sources=" -> the CLI loads no
+            # user/project/local settings and no CLAUDE.md files, so the
+            # instructions file above is the only one bot sessions see.
+            # (None would make the CLI fall back to loading everything.)
+            setting_sources=[],
+            stderr=stderr_callback,
+        )
+
+        # Pass MCP server configuration if enabled
+        if self.config.enable_mcp and self.config.mcp_config_path:
+            options.mcp_servers = self._load_mcp_config(self.config.mcp_config_path)
+            logger.info(
+                "MCP servers configured",
+                mcp_config_path=str(self.config.mcp_config_path),
+            )
+
+        # Wire can_use_tool callback for preventive tool validation. Always
+        # wired, even without a security validator, because it is also what
+        # blocks interactive-only tools like AskUserQuestion.
+        options.can_use_tool = _make_can_use_tool_callback(
+            security_validator=self.security_validator,
+            working_directory=working_directory,
+            approved_directory=self.config.approved_directory,
+            ask_user=ask_user,
+        )
+        return options
+
+    async def ask_aside(
+        self,
+        question: str,
+        working_directory: Path,
+        session_id: str,
+        model: Optional[str] = None,
+        effort: Optional[str] = None,
+    ) -> str:
+        """Answer a question from a throwaway, read-only copy of a session.
+
+        Safe while the session is running: the copy is a fork that is never
+        written to disk, so the original transcript is only read.
+        """
+        options = self._build_options(
+            working_directory=working_directory,
+            stderr_callback=lambda line: logger.debug("Aside stderr", line=line),
+            include_partial_messages=False,
+            model=model,
+            effort=effort,
+        )
+        options.resume = session_id
+        options.fork_session = True
+        options.max_turns = ASIDE_MAX_TURNS
+        options.hooks = {"PreToolUse": [HookMatcher(hooks=[_deny_unless_read_only])]}
+        options.extra_args = {**options.extra_args, "no-session-persistence": None}
+
+        async def _run() -> str:
+            client = ClaudeSDKClient(options)
+            texts: List[str] = []
+            try:
+                await client.connect()
+                await client.query(ASIDE_PROMPT.format(question=question))
+                async for message in client.receive_response():
+                    if isinstance(message, AssistantMessage):
+                        texts += [
+                            b.text for b in message.content if isinstance(b, TextBlock)
+                        ]
+                    elif isinstance(message, ResultMessage):
+                        answer = (message.result or "").strip()
+                        if message.is_error:
+                            raise ClaudeProcessError(answer or message.subtype)
+                        return answer or "\n".join(texts).strip()
+            finally:
+                await client.disconnect()
+            return "\n".join(texts).strip()
+
+        try:
+            return await asyncio.wait_for(_run(), ASIDE_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            raise ClaudeTimeoutError(
+                f"No answer within {ASIDE_TIMEOUT_SECONDS // 60} minutes"
+            )
+
     async def execute_command(
         self,
         prompt: str,
@@ -350,6 +534,7 @@ class ClaudeSDKManager:
         model: Optional[str] = None,
         effort: Optional[str] = None,
         ask_user: Optional[Any] = None,
+        steering: Optional[Steering] = None,
     ) -> ClaudeResponse:
         """Execute Claude Code command via SDK.
 
@@ -374,87 +559,21 @@ class ClaudeSDKManager:
                 stderr_lines.append(line)
                 logger.debug("Claude CLI stderr", line=line)
 
-            # Build system prompt, loading the bot's instructions file
-            # (CLAUDE_MD_FILENAME, default CLAUDE_TELEGRAM.md) from the working
-            # directory if present. Plain CLAUDE.md is NOT read for bot
-            # sessions: it stays for Claude Code used directly.
-            base_prompt = (
-                f"All file operations must stay within {working_directory}. "
-                "Use relative paths."
-            )
-            md_name = getattr(self.config, "claude_md_filename", None) or (
-                "CLAUDE_TELEGRAM.md"
-            )
-            claude_md_path = Path(working_directory) / md_name
-            if claude_md_path.exists():
-                base_prompt += "\n\n" + claude_md_path.read_text(encoding="utf-8")
-                logger.info(
-                    "Loaded instructions file into system prompt",
-                    path=str(claude_md_path),
-                )
-            else:
-                logger.warning(
-                    "Instructions file not found; bot session has no "
-                    "project instructions",
-                    path=str(claude_md_path),
-                )
-
-            # When DISABLE_TOOL_VALIDATION=true, pass None for allowed/disallowed
-            # tools so the SDK does not restrict tool usage (e.g. MCP tools).
-            if self.config.disable_tool_validation:
-                sdk_allowed_tools = None
-                sdk_disallowed_tools = None
-            else:
-                sdk_allowed_tools = self.config.claude_allowed_tools
-                sdk_disallowed_tools = self.config.claude_disallowed_tools
-
-            # Build Claude Agent options
-            options = ClaudeAgentOptions(
-                max_turns=self.config.claude_max_turns,
-                model=model or self.config.claude_model or None,
-                effort=effort or self.config.claude_effort or None,
-                # Replay the resumed history into a *new* session id instead
-                # of appending to the old one, leaving the original intact.
-                # One Read of a screenshot exceeds the SDK's 1 MB default and
-                # kills the transport for the whole turn.
-                max_buffer_size=self.config.claude_max_buffer_mb * 1024 * 1024,
-                max_budget_usd=self.config.claude_max_cost_per_request,
-                cwd=str(working_directory),
-                allowed_tools=sdk_allowed_tools,
-                disallowed_tools=sdk_disallowed_tools,
-                cli_path=self.config.claude_cli_path or None,
-                include_partial_messages=stream_callback is not None,
-                sandbox={
-                    "enabled": self.config.sandbox_enabled,
-                    "autoAllowBashIfSandboxed": True,
-                    "excludedCommands": self.config.sandbox_excluded_commands or [],
-                },
-                system_prompt=base_prompt,
-                # Empty list -> "--setting-sources=" -> the CLI loads no
-                # user/project/local settings and no CLAUDE.md files, so the
-                # instructions file above is the only one bot sessions see.
-                # (None would make the CLI fall back to loading everything.)
-                setting_sources=[],
-                stderr=_stderr_callback,
-            )
-
-            # Pass MCP server configuration if enabled
-            if self.config.enable_mcp and self.config.mcp_config_path:
-                options.mcp_servers = self._load_mcp_config(self.config.mcp_config_path)
-                logger.info(
-                    "MCP servers configured",
-                    mcp_config_path=str(self.config.mcp_config_path),
-                )
-
-            # Wire can_use_tool callback for preventive tool validation. Always
-            # wired, even without a security validator, because it is also what
-            # blocks interactive-only tools like AskUserQuestion.
-            options.can_use_tool = _make_can_use_tool_callback(
-                security_validator=self.security_validator,
+            options = self._build_options(
                 working_directory=working_directory,
-                approved_directory=self.config.approved_directory,
+                stderr_callback=_stderr_callback,
+                include_partial_messages=stream_callback is not None,
+                model=model,
+                effort=effort,
                 ask_user=ask_user,
             )
+            if steering is not None:
+                # Echo user messages back when the model gets them, which is
+                # how a /tell learns it was seen.
+                options.extra_args = {
+                    **options.extra_args,
+                    "replay-user-messages": None,
+                }
 
             # Resume previous session if we have a session_id
             if session_id and continue_session:
@@ -472,6 +591,7 @@ class ClaudeSDKManager:
                 client = ClaudeSDKClient(options)
                 try:
                     await client.connect()
+                    raw_messages = client._query.receive_messages().__aiter__()
 
                     if images:
                         content_blocks: List[Dict[str, Any]] = []
@@ -504,7 +624,33 @@ class ClaudeSDKManager:
                     else:
                         await client.query(prompt)
 
-                    async for raw_data in client._query.receive_messages():
+                    # Open for /tell only once the request itself is in, so
+                    # nothing can get ahead of it.
+                    if steering is not None:
+                        steering.attach(client)
+
+                    got_result = False
+                    while True:
+                        try:
+                            # After a result, only a /tell still on its way
+                            # keeps us here, so do not wait on it forever.
+                            raw_data = await asyncio.wait_for(
+                                raw_messages.__anext__(),
+                                (
+                                    LATE_MESSAGE_WAIT_SECONDS
+                                    if got_result and steering and steering.waiting
+                                    else None
+                                ),
+                            )
+                        except StopAsyncIteration:
+                            break
+                        except asyncio.TimeoutError:
+                            logger.warning("A late /tell was never picked up")
+                            break
+
+                        if steering is not None and steering.observe(raw_data):
+                            continue
+
                         try:
                             message = parse_message(raw_data)
                         except MessageParseError as e:
@@ -517,6 +663,11 @@ class ClaudeSDKManager:
                         messages.append(message)
 
                         if isinstance(message, ResultMessage):
+                            # A /tell sent too late for this answer gets a
+                            # turn, and a result, of its own.
+                            if steering is not None and steering.waiting:
+                                got_result = True
+                                continue
                             break
 
                         # Handle streaming callback
@@ -532,6 +683,8 @@ class ClaudeSDKManager:
                                     error_type=type(callback_error).__name__,
                                 )
                 finally:
+                    if steering is not None:
+                        steering.detach()
                     await client.disconnect()
 
             # Execute with timeout and retry, racing against optional interrupt
@@ -620,7 +773,9 @@ class ClaudeSDKManager:
             result_content = None
             result_is_error = False
             hit_turn_limit = False
-            for message in messages:
+            # Usually one result. A late /tell adds more; the last one carries
+            # the totals and final state, and every answer is shown.
+            for message in reversed(messages):
                 if isinstance(message, ResultMessage):
                     hit_turn_limit = (
                         getattr(message, "subtype", None) == "error_max_turns"
@@ -628,6 +783,13 @@ class ClaudeSDKManager:
                     cost = getattr(message, "total_cost_usd", 0.0) or 0.0
                     claude_session_id = getattr(message, "session_id", None)
                     result_content = getattr(message, "result", None)
+                    answers = [
+                        str(m.result).strip()
+                        for m in messages
+                        if isinstance(m, ResultMessage) and m.result
+                    ]
+                    if len(answers) > 1:
+                        result_content = "\n\n".join(a for a in answers if a)
                     result_is_error = bool(getattr(message, "is_error", False))
                     current_time = asyncio.get_event_loop().time()
                     for msg in messages:
