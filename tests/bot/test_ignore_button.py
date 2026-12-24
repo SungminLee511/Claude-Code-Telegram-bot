@@ -25,10 +25,12 @@ def context(tmp_path):
     for name in ("s1", "s2"):
         (tmp_path / "p" / name).mkdir(parents=True)
         (tmp_path / f"p/{name}.jsonl").write_text("{}")
-    index = SimpleNamespace(projects_dir=tmp_path, chats_dir=None)
+    index = SimpleNamespace(
+        projects_dir=tmp_path, chats_dir=None, refresh=lambda: []
+    )
     integration = SimpleNamespace(
         get_session_info=AsyncMock(return_value={"messages": 1}),
-        session_manager=SimpleNamespace(remove_session=AsyncMock()),
+        session_manager=SimpleNamespace(erase_session=AsyncMock()),
     )
     return SimpleNamespace(
         user_data={"claude_session_id": "old"},

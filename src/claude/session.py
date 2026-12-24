@@ -75,6 +75,10 @@ class SessionStorage:
         """Delete session from storage."""
         raise NotImplementedError
 
+    async def erase_session(self, session_id: str) -> None:
+        """Delete session and its messages from storage for good."""
+        raise NotImplementedError
+
     async def get_user_sessions(self, user_id: int) -> List[ClaudeSession]:
         """Get all sessions for a user."""
         raise NotImplementedError
@@ -205,6 +209,12 @@ class SessionManager:
 
         await self.storage.delete_session(session_id)
         logger.info("Session removed", session_id=session_id)
+
+    async def erase_session(self, session_id: str) -> None:
+        """Remove a session for good, with the messages stored of it."""
+        self.active_sessions.pop(session_id, None)
+        await self.storage.erase_session(session_id)
+        logger.info("Session erased", session_id=session_id)
 
     async def cleanup_expired_sessions(self) -> int:
         """Remove expired sessions."""

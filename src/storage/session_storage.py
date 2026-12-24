@@ -10,6 +10,7 @@ from typing import List, Optional
 import structlog
 
 from ..claude.session import ClaudeSession, SessionStorage
+from ..claude.session_files import FORGET
 from .database import DatabaseManager
 from .models import SessionModel
 
@@ -171,6 +172,13 @@ class SQLiteSessionStorage(SessionStorage):
             await conn.commit()
 
         logger.debug("Session marked as inactive", session_id=session_id)
+
+    async def erase_session(self, session_id: str) -> None:
+        """Delete a session and what was said in it, not only hide it."""
+        async with self.db_manager.get_connection() as conn:
+            for statement in FORGET:
+                await conn.execute(statement, (session_id,))
+            await conn.commit()
 
     async def get_user_sessions(self, user_id: int) -> List[ClaudeSession]:
         """Get all active sessions for a user."""

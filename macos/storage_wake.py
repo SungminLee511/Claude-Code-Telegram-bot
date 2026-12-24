@@ -1,4 +1,5 @@
-"""Every night at 00:00: measure this Mac's storage and wake a bot to judge it.
+"""Every night at 00:00: measure this Mac's storage and wake a bot to judge it,
+together with the health of the Mac and of the servers (which the bot looks up).
 
     python macos/storage_wake.py <bot_id> [--print]     once (launchd does)
     python macos/storage_wake.py <bot_id> --plist
@@ -45,12 +46,43 @@ SHOW_FROM = 100 * MB
 SHOW_GROWTH_FROM = 20 * MB
 
 INTRO = """\
-Nightly storage check
+Nightly health check
 
 [Automatic wake, every day at 00:00 KST. The user did not write this.]
-Look at the storage of this Mac and tell the user what could be deleted. \
-PROPOSE ONLY: delete, move, stop and change nothing until the user says so.
+Check the health of this Mac, of the servers it can reach, and the storage of this \
+Mac. PROPOSE ONLY: change, delete, move, stop, restart and install nothing, here or \
+on a server, until the user says so.
 
+Answer with one line on top: all healthy, or what needs attention. Then three short \
+parts, Mac, Servers, Storage, with a small table where it helps. Name what is \
+suspicious, why, and what you propose; do not explain what is normal.
+
+MAC
+- battery: charge, plugged in or not, cycles, health (AppleRawMaxCapacity against \
+DesignCapacity in `ioreg -rn AppleSmartBattery`), condition, temperature
+- CPU load and what uses it, thermal warnings (`pmset -g therm`), RAM pressure, swap, \
+uptime, SMART status, recent kernel panics or repeated crashes \
+(/Library/Logs/DiagnosticReports, ~/Library/Logs/DiagnosticReports)
+- the bots and their helpers: `launchctl list | grep claude-telegram-bot`, one process \
+per bot, new errors in ~/Library/Logs; runaway or forgotten processes
+
+SERVERS
+- Start with `python3.12 ~/Documents/TELEGRAM_HOME/keys/mac/servers.py --push`: alive, \
+load, RAM, GPUs, free disk. It also updates the server table in the instructions, \
+which is the one change you may make.
+- Then look closer over ssh, with a few short reading commands (always `ssh -o \
+ConnectTimeout=10` and a time limit, no sudo, nothing heavy, no test jobs): load above \
+the number of threads, RAM or swap nearly full, a disk over 90% or much fuller than \
+last time, a GPU that is missing, hot, in error or holds memory without work, many \
+stuck (D state) or zombie processes, an unexpected restart, failed services, programs \
+or logins that look out of place.
+- The servers are shared. Other people's jobs are normal: say who uses much, do not \
+call it a fault, never touch it. Of the user's own jobs, say which run, ended or \
+crashed. Read no other people's files. On the Windows PCs avoid \
+Win32_OperatingSystem and Win32_ComputerSystem, they hang.
+- Not reachable: say so, with the likely reason (Tailscale off, login expired).
+
+STORAGE OF THIS MAC
 1. The measurements below are a start, not the answer. Look closer where it is \
 worth it, reading only.
 2. Find out what the Telegram bots added: installs, clones, copies, builds, \
@@ -59,7 +91,7 @@ downloads, caches, temporary files. The session transcripts say who made what \
 3. Before you call something deletable, check that nothing uses it: running \
 processes, open files, a wake or a job that waits for it, work not committed or \
 not pushed, and bots that are at work on it now.
-4. Answer briefly, biggest first, with sizes:
+4. In the storage part, briefly, biggest first, with sizes:
    - free space, and what changed since the last check
    - OK to delete: caches, hidden sessions, test copies that are done (for \
 example SolverX Studio, once its testing on this Mac is finished), leftovers

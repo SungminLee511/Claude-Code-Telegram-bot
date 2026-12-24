@@ -8,14 +8,13 @@ button is gone, and a press on a leftover one is refused.
 
 from __future__ import annotations
 
-import shutil
-from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 import structlog
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
+from ...claude.session_files import delete_session_files
 from . import session_picker
 
 logger = structlog.get_logger()
@@ -93,17 +92,6 @@ async def _take_off(context: Any, chat_id: int, message_id: int) -> None:
         logger.debug("Ignore button could not be removed", error=str(exc))
 
 
-def delete_files(index: Any, session_id: str) -> List[Path]:
-    """Delete the session's transcripts, with what belongs to them."""
-    found = list(index.projects_dir.glob(f"*/{session_id}.jsonl"))
-    if index.chats_dir is not None:
-        found += index.chats_dir.glob(f"{session_id}.jsonl")
-    for file in found:
-        shutil.rmtree(file.with_suffix(""), ignore_errors=True)
-        file.unlink(missing_ok=True)
-    return found
-
-
 async def ignore_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Delete the session. Queued like a message, so never during a turn."""
     query = update.callback_query
@@ -137,8 +125,10 @@ async def ignore_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     current = context.user_data.get("claude_session_id")
     if not current and not context.user_data.get("force_new_session"):
         current = session_id  # after a restart: do not resume an older one
-    await integration.session_manager.remove_session(session_id)
-    gone = delete_files(session_picker.get_index(context), session_id)
+    await integration.session_manager.erase_session(session_id)
+    index = session_picker.get_index(context)
+    gone = delete_session_files(index.projects_dir, session_id, index.chats_dir)
+    index.refresh()  # the list's cache holds its title
     logger.info("Notification ignored", session_id=session_id, files=len(gone))
     await toast("Deleted")
     if current == session_id:
@@ -146,7 +136,7 @@ async def ignore_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         context.user_data["claude_session_id"] = None
         context.user_data["session_started"] = True
         context.user_data["force_new_session"] = True
-        text = "🗑 Ignored\n🏂 New session"
+        text = "🗑 Session deleted\n🏂 New session"
     else:
-        text = "🗑 Ignored. The open session stays."
+        text = "🗑 Session deleted. The open one stays."
     await context.bot.send_message(chat_id, text)

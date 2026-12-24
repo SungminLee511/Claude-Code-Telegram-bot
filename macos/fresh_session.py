@@ -12,18 +12,19 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import sqlite3
 import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import List
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from slack_watch import send_wake  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO))
+from src.claude.session_files import FORGET, delete_session_files  # noqa: E402
+
 QUIET_SECONDS = 20
 GIVE_UP_SECONDS = 3600
 
@@ -64,20 +65,13 @@ def forget(database: Path, session: str) -> int:
         ).fetchone()
         if not row:
             raise SystemExit(f"{session} is not a session of this bot")
+        for statement in FORGET:
+            conn.execute(statement, (session,))
         conn.execute("UPDATE sessions SET is_active = FALSE")
         conn.commit()
         return int(row[0])
     finally:
         conn.close()
-
-
-def delete(projects: Path, session: str) -> List[Path]:
-    gone = []
-    for file in list(projects.glob(f"*/{session}.jsonl")):
-        shutil.rmtree(file.with_suffix(""), ignore_errors=True)
-        file.unlink()
-        gone.append(file)
-    return gone
 
 
 def main() -> None:
@@ -100,7 +94,7 @@ def main() -> None:
     if not wait_until_quiet(bot):
         sys.exit("still busy, nothing deleted")
     chat = forget(database, session)
-    print("deleted", delete(REPO.parent / ".claude/projects", session))
+    print("deleted", delete_session_files(REPO.parent / ".claude/projects", session))
     send_wake(bot, chat, "/new")
     print(time.strftime("%F %T"), "sent /new")
 
