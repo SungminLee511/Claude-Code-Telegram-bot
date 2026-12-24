@@ -192,6 +192,8 @@ How it works:
    ./wake_when.sh --flag /tmp/train.stalled --timeout 12h --message "train.log has not changed for 10 minutes." --log train.log
    ```
 
+**Flag on another machine:** `remote_wake.sh --host SSH_NAME --flag /abs/path/there --timeout 6h --message "..." [--log /abs/path/there]` works the same way, reading the flag over SSH once a minute. Setting it again for the same flag replaces the earlier one; `--cancel` removes it.
+
 When a conditional wake arrives:
 - `[condition met: ...]`: the flag was set. Act on the message and the log tail.
 - `[TIMED OUT ...]`: **do not assume failure.** The job may still be running, finished without writing the flag, or died. Check the process and the log, then decide. If it is still running and still needs watching, set a new conditional wake.

@@ -14,6 +14,7 @@ from telegram import Update
 from telegram.ext import Application, ContextTypes
 
 from ...claude.login import LoginAttempt, LoginError, auth_status, expiry
+from ...config.paths import claude_config_dir
 from ..utils.models import _cli_binary
 
 logger = structlog.get_logger()
@@ -151,18 +152,22 @@ def warning(status: Dict[str, Any], now: datetime) -> Optional[str]:
 
 
 async def login_watch_loop(app: Application, settings: Any) -> None:
-    """Warn about an ending login, at most about once a day."""
-    warned: Optional[datetime] = None
+    """Warn about an ending login, at most about once a day.
+
+    Bots that share a login share this note too, so only one of them warns.
+    """
+    note = claude_config_dir() / ".login-warned"
     await asyncio.sleep(60)
     while True:
         try:
             now = datetime.now(timezone.utc)
             binary = _cli_binary(settings.claude_cli_path)
             text = warning(await auth_status(binary), now) if binary else None
-            if text and (warned is None or now - warned >= WARN_AGAIN):
+            last = note.stat().st_mtime if note.exists() else 0.0
+            if text and now.timestamp() - last >= WARN_AGAIN.total_seconds():
+                note.touch()
                 for user_id in settings.allowed_users or []:
                     await app.bot.send_message(chat_id=user_id, text=text)
-                warned = now
         except Exception as exc:
             logger.warning("Login check failed", error=str(exc))
         await asyncio.sleep(CHECK_EVERY)
