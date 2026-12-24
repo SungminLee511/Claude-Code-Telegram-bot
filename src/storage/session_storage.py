@@ -76,11 +76,14 @@ class SQLiteSessionStorage(SessionStorage):
         )
 
         async with self.db_manager.get_connection() as conn:
-            # Try to update first
+            # Try to update first. Saving means the session is in use, so it
+            # is active again even if it had expired: otherwise auto-resume
+            # skips it after a restart and picks some older session instead.
             cursor = await conn.execute(
                 """
                 UPDATE sessions
-                SET last_used = ?, total_cost = ?, total_turns = ?, message_count = ?
+                SET last_used = ?, total_cost = ?, total_turns = ?, message_count = ?,
+                    is_active = TRUE
                 WHERE session_id = ?
             """,
                 (
