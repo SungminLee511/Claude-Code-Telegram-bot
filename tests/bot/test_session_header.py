@@ -372,13 +372,17 @@ def test_the_usage_numbers_sit_in_the_banner(usage):
     assert "Fable 0%" in header
 
 
-def test_each_usage_line_is_indented_under_the_banner(usage):
+def test_each_usage_line_is_indented_under_company_and_account(usage, monkeypatch):
+    import src.bot.utils.usage_limits as ul
+
+    monkeypatch.setattr(ul, "claude_account", lambda: "someone")
     usage("5h 7%: 13:39 (36%)\nweek 25%: Sun 10:59 (29%)")
 
     lines = build_header(make_context()).splitlines()
 
-    assert lines[-2].startswith("   5h 7%")
-    assert lines[-1].startswith("   week 25%")
+    assert lines[-3] == "   CLAUDE (someone)"
+    assert lines[-2].startswith("      5h 7%")
+    assert lines[-1].startswith("      week 25%")
 
 
 def test_unknown_usage_leaves_the_banner_as_it_was(usage):

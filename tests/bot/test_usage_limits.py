@@ -429,3 +429,25 @@ def test_with_nothing_good_yet_a_failure_is_unknown_and_retried_soon(monkeypatch
     now[0] += 16  # far less than 295s
     assert u.current(max_age=295).five_hour == 10.0
     u.reset_cache()
+
+
+def test_account_names(tmp_path, monkeypatch):
+    import base64
+    import json
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    assert ul.claude_account() is None
+    state = {"oauthAccount": {"emailAddress": "ann@x.y"}}
+    (tmp_path / ".claude.json").write_text(json.dumps(state))
+    assert ul.claude_account() == "ann"
+
+    claims = base64.urlsafe_b64encode(b'{"email": "bob@x.y"}').decode().rstrip("=")
+    login = tmp_path / "auth.json"
+    login.write_text(json.dumps({"tokens": {"id_token": f"h.{claims}.s"}}))
+    assert ul.gpt_account(tmp_path / "none.json", login) == "bob"
+    assert ul.gpt_account(tmp_path / "none.json") is None
+
+
+def test_title_without_account_or_limits():
+    assert ul.titled("GPT", None, "5h 1%") == "GPT\n   5h 1%"
+    assert ul.titled("GPT", "bob", None) is None

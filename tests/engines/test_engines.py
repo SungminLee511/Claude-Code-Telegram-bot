@@ -295,7 +295,7 @@ async def test_menu(router):
 async def test_banner(codex):
     await codex.refresh_limits()
     text = usage_limits.render_gpt(codex.limits, now=3999990000)
-    assert "GPT 5h 100%" in text and "GPT week 4%" in text
+    assert "5h 100%" in text and "week 4%" in text
     assert usage_limits.render_gpt(None) is None
     later = usage_limits.render_gpt(codex.limits, now=4000000001)
-    assert "GPT 5h 0%" in later
+    assert "5h 0%" in later

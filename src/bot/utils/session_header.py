@@ -92,7 +92,12 @@ def _gpt_usage_line(codex) -> Optional[str]:
     try:
         from . import usage_limits
 
-        return usage_limits.render_gpt(codex.limits)
+        account = usage_limits.gpt_account(
+            codex.home / "auth.json", codex.shared_auth
+        )
+        return usage_limits.titled(
+            "GPT", account, usage_limits.render_gpt(codex.limits)
+        )
     except Exception as exc:  # decoration only
         logger.debug("session_header: GPT usage failed", error=str(exc))
         return None
@@ -107,7 +112,9 @@ def _usage_line() -> Optional[str]:
     try:
         from . import usage_limits
 
-        return usage_limits.line()
+        return usage_limits.titled(
+            "CLAUDE", usage_limits.claude_account(), usage_limits.line()
+        )
     except Exception as exc:  # decoration only
         logger.debug("session_header: usage lookup failed", error=str(exc))
         return None

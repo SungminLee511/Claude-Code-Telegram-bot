@@ -20,6 +20,7 @@ token, a sulking network — each simply means no usage line this time.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -375,10 +376,51 @@ def render_gpt(limits: Optional[dict], now: Optional[float] = None) -> Optional[
             percent, resets = 0.0, None
         long = seconds > 24 * 3600
         name = "week" if seconds == SEVEN_DAYS else f"{seconds / 3600:.0f}h"
-        text = _window(f"GPT {name}", percent, resets, seconds, long, now)
+        text = _window(name, percent, resets, seconds, long, now)
         if text:
             lines.append(text)
     return "\n".join(lines) or None
+
+
+def _name(email: object) -> Optional[str]:
+    """`someone@company.com` -> `someone`, to tell accounts apart."""
+    return email.split("@")[0] or None if isinstance(email, str) else None
+
+
+def claude_account() -> Optional[str]:
+    """Who Claude Code is signed in as, from its own state file."""
+    own = os.environ.get("CLAUDE_CONFIG_DIR")
+    folder = Path(own).expanduser() if own else Path.home()
+    try:
+        state = json.loads((folder / ".claude.json").read_text())
+        return _name(state["oauthAccount"]["emailAddress"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def gpt_account(*auth_files: Path) -> Optional[str]:
+    """Who Codex is signed in as: the name in the first login that exists."""
+    for path in auth_files:
+        try:
+            claims = json.loads(Path(path).read_text())["tokens"]["id_token"]
+            claims = claims.split(".")[1]
+            claims += "=" * (-len(claims) % 4)
+            return _name(json.loads(base64.urlsafe_b64decode(claims)).get("email"))
+        except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
+            continue
+    return None
+
+
+def titled(company: str, account: Optional[str], limits: Optional[str]) -> Optional[str]:
+    """One account's limits under its name::
+
+        CLAUDE (someone)
+           5h 7%: 13:39 (36%)
+    """
+    if not limits:
+        return None
+    title = f"{company} ({account})" if account else company
+    return "\n".join([title, *(f"   {line}" for line in limits.splitlines())])
 
 
 def line(path: Path = CREDENTIALS_PATH) -> Optional[str]:
