@@ -288,6 +288,26 @@ def _session_id(context, claude_response=None) -> Optional[str]:
     )
 
 
+def _name(info) -> str:
+    title = getattr(info, "display_name", None) or "(untitled session)"
+    return title if len(title) <= _MAX_TITLE else title[: _MAX_TITLE - 1] + "…"
+
+
+def working_line(name: str, elapsed: float = 0) -> str:
+    """`⏳ (3min 13s) session name`, the first line while a reply is made."""
+    return f"⏳ ({format_elapsed(elapsed)}) {name}".rstrip()
+
+
+def running_name(context) -> str:
+    """The name of the session about to run, as plain text."""
+    session_id = context.user_data.get("claude_session_id")
+    if session_id:
+        return _name(_info_for(context, session_id))
+    # Without an id the last session may be picked up again, unless /new was
+    # used, so nothing is claimed then.
+    return "New session" if context.user_data.get("force_new_session") else ""
+
+
 def build_title(context, claude_response=None) -> Optional[str]:
     """What stands above a reply: the session's name and start, or None.
 
@@ -298,9 +318,7 @@ def build_title(context, claude_response=None) -> Optional[str]:
     if not session_id:
         return None
     info = _info_for(context, session_id)
-    title = getattr(info, "display_name", None) or "(untitled session)"
-    if len(title) > _MAX_TITLE:
-        title = title[: _MAX_TITLE - 1] + "…"
+    title = _name(info)
     mark = ""
     try:
         settings = context.bot_data.get("settings")

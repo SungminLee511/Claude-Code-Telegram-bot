@@ -43,7 +43,7 @@ from .utils import outbox, uploads, usage_limits
 from .handlers import effort_command, model_command, orchestrator_command
 from .utils.progress_registry import ProgressRegistry
 from .utils import rich
-from .utils.session_header import attach_header
+from .utils.session_header import attach_header, running_name, working_line
 
 logger = structlog.get_logger()
 
@@ -510,13 +510,14 @@ class MessageOrchestrator:
         activity_log: List[Dict[str, Any]],
         verbose_level: int,
         start_time: float,
+        name: str = "",
     ) -> str:
         """Build the progress message text based on activity so far."""
+        first = working_line(name, time.time() - start_time)
         if not activity_log:
-            return "Working..."
+            return first
 
-        elapsed = time.time() - start_time
-        lines: List[str] = [f"Working... ({format_elapsed(elapsed)})\n"]
+        lines: List[str] = [f"{first}\n"]
 
         for entry in activity_log[-15:]:  # Show last 15 entries max
             kind = entry.get("kind", "tool")
@@ -815,6 +816,7 @@ class MessageOrchestrator:
         reply_markup: Optional[InlineKeyboardMarkup] = None,
         draft_streamer: Optional[DraftStreamer] = None,
         interrupt_event: Optional[asyncio.Event] = None,
+        name: str = "",
     ) -> Optional[Callable[[StreamUpdate], Any]]:
         """Create a stream callback for verbose progress updates.
 
@@ -877,7 +879,7 @@ class MessageOrchestrator:
                 if (now - last_edit_time[0]) >= 2.0 and tool_log:
                     last_edit_time[0] = now
                     new_text = self._format_verbose_progress(
-                        tool_log, verbose_level, start_time
+                        tool_log, verbose_level, start_time, name
                     )
                     try:
                         await progress_msg.edit_text(
@@ -1046,7 +1048,7 @@ class MessageOrchestrator:
             [[InlineKeyboardButton("Stop", callback_data=f"stop:{user_id}")]]
         )
         progress_msg = await self._open_progress(
-            update, "Working...", reply_markup=stop_kb
+            update, working_line(running_name(context)), reply_markup=stop_kb
         )
 
         # Register active request for stop callback
@@ -1097,6 +1099,7 @@ class MessageOrchestrator:
             reply_markup=stop_kb,
             draft_streamer=draft_streamer,
             interrupt_event=interrupt_event,
+            name=running_name(context),
         )
 
         # Independent typing heartbeat — stays alive even with no stream events
@@ -1284,7 +1287,7 @@ class MessageOrchestrator:
         interrupt_event = asyncio.Event()
         stop_kb = self._stop_keyboard(user_id)
         progress_msg = await self._open_progress(
-            update, "Working...", reply_markup=stop_kb
+            update, working_line(running_name(context)), reply_markup=stop_kb
         )
         self._active_requests[user_id] = ActiveRequest(
             user_id=user_id,
@@ -1341,6 +1344,7 @@ class MessageOrchestrator:
             start_time,
             reply_markup=stop_kb,
             interrupt_event=interrupt_event,
+            name=running_name(context),
         )
 
         heartbeat = self._start_typing_heartbeat(chat)
@@ -1443,7 +1447,7 @@ class MessageOrchestrator:
         interrupt_event = asyncio.Event()
         stop_kb = self._stop_keyboard(user_id)
         progress_msg = await self._open_progress(
-            update, "Working...", reply_markup=stop_kb
+            update, working_line(running_name(context)), reply_markup=stop_kb
         )
         self._active_requests[user_id] = ActiveRequest(
             user_id=user_id,
@@ -1538,7 +1542,9 @@ class MessageOrchestrator:
             )
 
             if not interrupt_event.is_set():
-                await progress_msg.edit_text("Working...", reply_markup=stop_kb)
+                await progress_msg.edit_text(
+                    working_line(running_name(context)), reply_markup=stop_kb
+                )
             await self._handle_agentic_media_message(
                 update=update,
                 context=context,
@@ -1607,6 +1613,7 @@ class MessageOrchestrator:
             start_time,
             reply_markup=stop_kb,
             interrupt_event=interrupt_event,
+            name=running_name(context),
         )
 
         heartbeat = self._start_typing_heartbeat(chat)

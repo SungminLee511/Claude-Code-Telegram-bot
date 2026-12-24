@@ -673,3 +673,14 @@ def test_the_cli_answering_itself_is_not_a_model():
     assert _last_model([said("claude-opus-5-6"), said("<synthetic>")]) == (
         "claude-opus-5-6"
     )
+
+
+def test_the_working_line_has_the_time_and_the_name():
+    from src.bot.utils.session_header import running_name, working_line
+
+    context = make_context()
+    assert working_line(running_name(context), 193) == "⏳ (3min 13s) A tidy session"
+    context.user_data = {"force_new_session": True}
+    assert working_line(running_name(context)) == "⏳ (0s) New session"
+    context.user_data = {}  # may resume the last session: no name is claimed
+    assert working_line(running_name(context)) == "⏳ (0s)"
