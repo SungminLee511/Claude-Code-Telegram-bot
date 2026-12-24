@@ -250,6 +250,8 @@ Output port repo: `~/<OUTPUT_PORT_REPO>` (GitHub `<GITHUB_USER>/<OUTPUT_PORT_REP
 Keys repo: `~/<KEYS_REPO>` (GitHub `<GITHUB_USER>/<KEYS_REPO>`, **private** — must stay private; never copy its contents into any public repo, output port, or outbox). It is the single source for everything needed to rebuild this setup on a new server:
 - `key.md` — GitHub and Hugging Face tokens.
 - `main.env`, `<BOT_ID>.env` … — per-bot env files (Telegram bot token, username, allowed users, approved directory, Claude limits). Copy into the bot repo (`main.env` → `.env`) when setting up a new server.
+- `INVENTORY.md` — every credential and connection: what it is, where it lives, where it gets installed. Update it whenever something is added.
+- `ssh/`, `rclone/`, `cae/` — SSH hosts and keys, R2 storage, `cae` boxes. `mac/` — the MacBook bot's env, instructions and `apply.sh`, which installs all of these on a Mac.
 - `claudesessions/<YYYYMMDD_HHMM_KST>/` — Claude Code session backups so sessions can resume on another server. Each snapshot holds `<cwd-folder>/<session-id>.jsonl` (+ same-name subdir of tool results/subagents) copied from `~/.claude/projects/`, a `session_index_entries.json` (the bot's `/sessions` index entries), and a `README.md` with the session table and restore steps.
 
 Backing up sessions (when the user asks):
