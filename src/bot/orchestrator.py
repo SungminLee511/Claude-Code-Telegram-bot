@@ -243,7 +243,7 @@ class MessageOrchestrator:
 
     def _register_agentic_handlers(self, app: Application) -> None:
         """Register agentic handlers: commands + text/file/photo."""
-        from .handlers import admin_command, session_picker
+        from .handlers import admin_command, login_command, session_picker
 
         # Commands
         handlers = [
@@ -258,6 +258,7 @@ class MessageOrchestrator:
             ("restart", admin_command.restart_command),
             ("btw", self.agentic_btw),
             ("tell", self.agentic_tell),
+            ("login", login_command.login_command),
         ]
 
         # Derive known commands dynamically — avoids drift when new commands are added
@@ -383,6 +384,7 @@ class MessageOrchestrator:
             BotCommand("tell", "Pass a message into the running work"),
             BotCommand("model", "Choose the model for this session"),
             BotCommand("effort", "Set thinking effort for this session"),
+            BotCommand("login", "Sign in to Claude again"),
             BotCommand("restart", "Restart the bot"),
         ]
         return commands
@@ -846,7 +848,13 @@ class MessageOrchestrator:
             return
         from telegram.ext import ApplicationHandlerStop
 
+        from .handlers import login_command
         from .utils.ask_user import answer_with_text
+
+        user = update.effective_user
+        if login_command.is_code(user.id if user else None, message.text):
+            await login_command.finish(update, message.text)
+            raise ApplicationHandlerStop
 
         if answer_with_text(message.text):
             logger.info(

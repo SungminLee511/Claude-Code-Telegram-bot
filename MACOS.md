@@ -82,6 +82,7 @@ The bot starts when you **log in**, not at power-on.
 | | |
 |---|---|
 | Restart | `./restart_bot.sh mac`, or `/restart` in the chat |
+| Claude login ending | `/login` in the chat, from any device; the bot warns 3 days before |
 | Update | `git pull && macos/install.sh` |
 | Log | `tail -f ~/Library/Logs/claude-telegram-bot.mac.log` |
 | Turn off | `macos/install.sh --uninstall` |

@@ -278,16 +278,23 @@ class ClaudeCodeBot:
                     )
                 )
 
+                from .handlers.login_command import login_watch_loop
+
+                login_task = asyncio.create_task(
+                    login_watch_loop(self.app, self.settings)
+                )
+
                 # Keep running until manually stopped
                 while self.is_running:
                     await asyncio.sleep(1)
 
-                # Cancel inject watcher on shutdown
-                inject_task.cancel()
-                try:
-                    await inject_task
-                except asyncio.CancelledError:
-                    pass
+                # Cancel background tasks on shutdown
+                for task in (inject_task, login_task):
+                    task.cancel()
+                    try:
+                        await task
+                    except asyncio.CancelledError:
+                        pass
         except Exception as e:
             logger.error("Error running bot", error=str(e))
             raise ClaudeCodeTelegramError(f"Failed to start bot: {str(e)}") from e

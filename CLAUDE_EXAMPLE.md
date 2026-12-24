@@ -280,4 +280,5 @@ Handled by the bot, not by Claude (user-side; mention when relevant):
 - `/model` — pick model for this session. `/effort` — set thinking effort for this session.
 - `/btw <question>` — ask on the side while a run is going (answered by a read-only throwaway copy; the run never sees it). `/tell <message>` — pass a message into the running work, read at the next pause.
 - `/rename` — rename this session (forwarded to Claude Code).
+- `/login` — sign Claude Code in again from the chat (link, then code); works even when the login has expired. The bot warns 3 days before it ends.
 - `/restart` — restart the bot. `/start` — start. Hidden but typable: `/status`, `/verbose`, `/repo`.

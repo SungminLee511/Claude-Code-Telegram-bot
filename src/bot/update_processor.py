@@ -35,8 +35,9 @@ class StopAwareUpdateProcessor(BaseUpdateProcessor):
     # that turn holds would deadlock the bot until the question times out.
     _PRIORITY_PREFIXES = ("stop:", "ask:")
 
-    # Commands made to be used *while* a request is running.
-    _PRIORITY_COMMANDS = frozenset({"/btw", "/tell"})
+    # Commands made to be used *while* a request is running. /login too: a
+    # request stuck on an expired login must not hold up the cure.
+    _PRIORITY_COMMANDS = frozenset({"/btw", "/tell", "/login"})
 
     def __init__(self) -> None:
         # High limit so priority callbacks are never blocked by semaphore
@@ -66,7 +67,12 @@ class StopAwareUpdateProcessor(BaseUpdateProcessor):
             if command in cls._PRIORITY_COMMANDS:
                 return True
 
+            from .handlers.login_command import is_code
             from .utils.ask_user import pending_count
+
+            user = update.effective_user
+            if is_code(user.id if user else None, message.text):
+                return True
 
             return pending_count() > 0
         return False
