@@ -58,11 +58,14 @@ def _info_for(context, session_id: str):
         return None
 
 
-def _started_text(info, now: Optional[float] = None) -> Optional[str]:
+def _started_text(
+    info, now: Optional[float] = None, dated: bool = False
+) -> Optional[str]:
     """When this session began, in the user's timezone.
 
     The date is added once the session is no longer from today — a bare
-    `05:33` on a conversation three days old reads as this morning.
+    `05:33` on a conversation three days old reads as this morning. `dated`
+    asks for it always.
     """
     if info is None:
         return None
@@ -80,7 +83,7 @@ def _started_text(info, now: Optional[float] = None) -> Optional[str]:
     today = datetime.fromtimestamp(
         time.time() if now is None else now, tz=_KST
     ).date()
-    if moment.date() == today:
+    if moment.date() == today and not dated:
         return moment.strftime("%H:%M")
     return moment.strftime("%b %d %H:%M")
 
@@ -286,9 +289,10 @@ def _session_id(context, claude_response=None) -> Optional[str]:
 
 
 def build_title(context, claude_response=None) -> Optional[str]:
-    """What stands above a reply: the session's name, or None.
+    """What stands above a reply: the session's name and start, or None.
 
-    With a clock in front while something is going to wake this bot.
+    With a clock in front while something is going to wake this bot, and a
+    check mark when nothing is.
     """
     session_id = _session_id(context, claude_response)
     if not session_id:
@@ -297,18 +301,20 @@ def build_title(context, claude_response=None) -> Optional[str]:
     title = getattr(info, "display_name", None) or "(untitled session)"
     if len(title) > _MAX_TITLE:
         title = title[: _MAX_TITLE - 1] + "…"
-    clock = ""
+    mark = ""
     try:
         settings = context.bot_data.get("settings")
-        if _pending(getattr(settings, "bot_id", "main")):
-            clock = "⏰ "
+        waiting = _pending(getattr(settings, "bot_id", "main"))
+        mark = "⏰ " if waiting else "✅ "
     except Exception as exc:  # the wake list must never cost us the name
         logger.debug("session_header: wake scan failed", error=str(exc))
-    return f"{clock}<b>{_esc(title)}</b>"
+    started = _started_text(info, dated=True)
+    when = f" · {_esc(started)}" if started else ""
+    return f"{mark}<b>{_esc(title)}</b>{when}"
 
 
 def build_header(context, claude_response=None) -> Optional[str]:
-    """Build the HTML banner below a reply, or None. The name is on top."""
+    """Build the HTML banner below a reply, or None. Name and start are on top."""
     session_id = _session_id(context, claude_response)
     if not session_id:
         return None
@@ -345,9 +351,6 @@ def build_header(context, claude_response=None) -> Optional[str]:
     effort = _effort_label(context)
 
     header = detail_line(size, model, effort, bot_id)
-    started = _started_text(info)
-    if started:
-        header += f" · {_esc(started)}"
     codex = getattr(getattr(claude_integration, "sdk_manager", None), "codex", None)
     usage = "\n".join(
         text for text in (_usage_line(), _gpt_usage_line(codex)) if text

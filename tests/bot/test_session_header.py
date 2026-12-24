@@ -112,7 +112,7 @@ def make_context(
 
 
 def test_the_name_is_on_top_and_only_there():
-    assert build_title(make_context()) == "<b>A tidy session</b>"
+    assert build_title(make_context()) == "✅ <b>A tidy session</b>"
     header = build_header(make_context())
 
     assert "A tidy session" not in header
@@ -211,7 +211,7 @@ def test_a_response_without_a_token_count_does_not_blank_the_banner():
     assert "27 msg" in build_header(context, response)
 
 
-def test_the_start_time_is_in_the_banner(monkeypatch):
+def test_the_start_is_on_top_with_its_date_and_not_below(monkeypatch):
     import time
 
     import src.bot.utils.session_start as ss
@@ -219,13 +219,12 @@ def test_the_start_time_is_in_the_banner(monkeypatch):
     begun = time.time() - 3600  # an hour ago, so still "today" in KST
     monkeypatch.setattr(ss, "started_at", lambda path: begun)
 
-    header = build_header(make_context())
+    when = kst(begun, "%b %d %H:%M")
+    assert build_title(make_context()) == f"✅ <b>A tidy session</b> · {when}"
+    assert build_header(make_context()).splitlines()[0].endswith("main")
 
-    assert header.splitlines()[0].endswith(f"main · {kst(begun, '%H:%M')}")
 
-
-def test_an_older_session_also_shows_its_date(monkeypatch):
-    """A bare 05:33 on a days-old session reads as this morning."""
+def test_an_older_session_shows_its_date(monkeypatch):
     import time
 
     import src.bot.utils.session_start as ss
@@ -233,7 +232,7 @@ def test_an_older_session_also_shows_its_date(monkeypatch):
     begun = time.time() - 5 * 86400
     monkeypatch.setattr(ss, "started_at", lambda path: begun)
 
-    assert kst(begun, "%b %d %H:%M") in build_header(make_context())
+    assert kst(begun, "%b %d %H:%M") in build_title(make_context())
 
 
 def test_an_unreadable_transcript_leaves_the_title_alone(monkeypatch):
@@ -252,6 +251,7 @@ def test_a_failing_start_lookup_does_not_break_the_banner(monkeypatch):
     monkeypatch.setattr(ss, "started_at", lambda path: 1 / 0)
 
     assert "main" in build_header(make_context())
+    assert build_title(make_context()) == "✅ <b>A tidy session</b>"
 
 
 def test_cost_is_never_shown():
@@ -303,7 +303,7 @@ def test_name_goes_on_the_first_message_and_banner_on_the_last():
 
     out = attach_header(messages, context)
 
-    assert out[0].text.startswith("<b>A tidy session</b>\n")
+    assert out[0].text.startswith("✅ <b>A tidy session</b>\n")
     assert out[0].text.endswith("\n\nfirst part")
     assert out[1].text.startswith("second part")
     assert out[1].text.rstrip().endswith("main")
@@ -317,7 +317,7 @@ def test_both_become_messages_of_their_own_when_body_is_near_the_limit():
     out = attach_header(messages, context)
 
     assert len(out) == 3
-    assert out[0].text == "<b>A tidy session</b>"
+    assert out[0].text == "✅ <b>A tidy session</b>"
     assert out[1].text == "y" * 4090
     assert out[2].text.endswith("main")
     assert all(len(m.text) <= 4096 for m in out)

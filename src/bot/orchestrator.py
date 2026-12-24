@@ -431,7 +431,7 @@ class MessageOrchestrator:
         context.user_data["session_started"] = True
         context.user_data["force_new_session"] = True
 
-        await update.message.reply_text("Session reset. What's next?")
+        await update.message.reply_text("🏂 New session")
 
     async def agentic_status(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
