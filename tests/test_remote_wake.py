@@ -23,8 +23,7 @@ def world(tmp_path):
         PATH=f"{fake.parent}:{os.environ['PATH']}",
         HOME=str(tmp_path / "home"),
         INJECT_DIR=str(tmp_path / "inject"),
-        REMOTE_WAKE_POLL="1",
-        WAKE_WHEN_POLL="1",
+        REMOTE_WAKE_HOLD="3",
     )
     flag = tmp_path / "far away" / "job.flag"
     flag.parent.mkdir()

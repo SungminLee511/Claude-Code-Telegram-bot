@@ -8,12 +8,13 @@
 #
 # Like wake_when.sh, but the flag (and the log, whose last 20 lines are added to
 # the wake) live on the SSH host. The job there writes "true" into the flag and
-# needs to know nothing about bots. It is read once a minute.
+# needs to know nothing about bots. One SSH connection stays open and the host
+# checks the flag every second, so the wake comes within a few seconds.
 #
 # One watch per bot, host and flag: setting it again replaces the earlier one.
 # Paths must be absolute: "~" would mean this machine's home, not the host's.
 #
-# REMOTE_WAKE_POLL (seconds, default 60) exists for tests only.
+# REMOTE_WAKE_HOLD (seconds per connection, default 300) exists for tests only.
 set -euo pipefail
 
 usage() { sed -n '2,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//'; }
@@ -51,7 +52,9 @@ DIR="${INJECT_DIR:-/tmp/claude_inject}/.remote/$BOT.$HOST.$(printf %s "$FLAG" | 
 if [ -f "$DIR/pids" ]; then
     for pid in $(cat "$DIR/pids"); do
         case "$(ps -ww -o args= -p "$pid" 2>/dev/null || true)" in
-            *"remote wake ("*|*"conditional wake ("*) kill "$pid" 2>/dev/null || true ;;
+            # The reader leads a process group, which includes its ssh.
+            *"remote wake ("*) kill -- "-$pid" 2>/dev/null || true ;;
+            *"conditional wake ("*) kill "$pid" 2>/dev/null || true ;;
         esac
     done
     rm -rf "$DIR"
@@ -60,11 +63,11 @@ fi
 [ -z "$CANCEL" ] || { echo "no such remote wake"; exit 0; }
 
 ( umask 077; mkdir -p "$DIR" )
-SET="$("$HERE/wake_when.sh" --flag "$DIR/flag" --timeout "$TIMEOUT" \
+SET="$(WAKE_WHEN_POLL=1 "$HERE/wake_when.sh" --flag "$DIR/flag" --timeout "$TIMEOUT" \
     --message "$MESSAGE" --log "$DIR/log" --bot "$BOT")" || { rm -rf "$DIR"; exit 2; }
 WAKE_PID="$(printf %s "$SET" | sed -n 's/.*(pid=\([0-9]*\).*/\1/p')"
 
-export RW_HOST="$HOST" RW_DIR="$DIR" RW_WAKE="$WAKE_PID" RW_POLL="${REMOTE_WAKE_POLL:-60}"
+export RW_HOST="$HOST" RW_DIR="$DIR" RW_WAKE="$WAKE_PID" RW_HOLD="${REMOTE_WAKE_HOLD:-300}"
 RW_FLAG="$(printf %q "$FLAG")"; RW_LOG="${LOG:+$(printf %q "$LOG")}"; export RW_FLAG RW_LOG
 IFS= read -r -d '' WORKER <<'EOF' || true
 # A connection of its own: a shared one can hang after the machine slept.
@@ -72,21 +75,29 @@ far() {
     ssh -n -o BatchMode=yes -o ConnectTimeout=20 -o ControlPath=none -o LogLevel=ERROR \
         -o ServerAliveInterval=10 -o ServerAliveCountMax=3 "$RW_HOST" "$1" 2>"$RW_DIR/err"
 }
+# Runs on the host: answers as soon as the flag is true, else after a while, so
+# that nothing stays behind there for long when this side goes away.
+check="for ((i = 0; i < $RW_HOLD; i++)); do
+    v=; [ -f $RW_FLAG ] && read -r -n 64 v < $RW_FLAG
+    case \"\$v\" in [Tt][Rr][Uu][Ee]*|1) echo true; ${RW_LOG:+tail -n 20 $RW_LOG}; exit 0 ;; esac
+    sleep 1
+done; echo waiting"
+check="bash -c $(printf %q "$check")"
 while kill -0 "$RW_WAKE" 2>/dev/null; do   # until the wake fired or timed out
-    if value="$(far "if [ -f $RW_FLAG ]; then head -c 64 $RW_FLAG; fi")"; then
+    if value="$(far "$check")"; then
         rm -f "$RW_DIR/log"
-        case "$(printf %s "$value" | tr -d '[:space:]' | tr 'A-Z' 'a-z')" in
-            true|1)
-                [ -z "$RW_LOG" ] || far "tail -n 20 $RW_LOG" > "$RW_DIR/log" || true
-                echo true > "$RW_DIR/flag"
-                exit 0 ;;
-        esac
+        if [ "${value%%$'\n'*}" = true ]; then  # then the log, in the same answer
+            case "$value" in *$'\n'*) printf '%s\n' "${value#*$'\n'}" > "$RW_DIR/log" ;; esac
+            echo true > "$RW_DIR/flag"
+            exit 0
+        fi
     else  # shown if the wake times out like this
         { echo "Last try at $(date): could not read the flag on $RW_HOST"; tail -n 3 "$RW_DIR/err"; } > "$RW_DIR/log"
+        sleep 10
     fi
-    sleep "$RW_POLL"
 done
 EOF
+set -m  # a process group of its own, so that all of it can be stopped
 nohup bash -c "$WORKER" "remote wake (bot=$BOT host=$HOST)" > /dev/null 2>&1 &
 echo "$! $WAKE_PID" > "$DIR/pids"
 disown
