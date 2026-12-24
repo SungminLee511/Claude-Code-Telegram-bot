@@ -40,7 +40,12 @@ from .utils.draft_streamer import DraftStreamer, generate_draft_id
 from .utils.durations import format_elapsed
 from .utils.html_format import escape_html
 from .utils import outbox, uploads, usage_limits
-from .handlers import effort_command, model_command, orchestrator_command
+from .handlers import (
+    effort_command,
+    ignore_button,
+    model_command,
+    orchestrator_command,
+)
 from .utils.progress_registry import ProgressRegistry
 from .utils import rich
 from .utils.session_header import attach_header, running_name, working_line
@@ -364,6 +369,14 @@ class MessageOrchestrator:
             CallbackQueryHandler(
                 self._inject_deps(effort_command.effort_callback),
                 pattern=r"^effort:",
+            )
+        )
+
+        # 🗑 under a notification's report
+        app.add_handler(
+            CallbackQueryHandler(
+                self._inject_deps(ignore_button.ignore_callback),
+                pattern=rf"^{ignore_button.PREFIX}",
             )
         )
 
@@ -992,7 +1005,13 @@ class MessageOrchestrator:
             done = rich.steps(tool_log, _tool_icon, took)
         return rich.build(content, context, claude_response, done)
 
-    async def _send_rich(self, update: Update, parts: Optional[List[str]]) -> bool:
+    async def _send_rich(
+        self,
+        update: Update,
+        parts: Optional[List[str]],
+        markup: Optional[InlineKeyboardMarkup] = None,
+        on_last: Optional[Callable[[int], None]] = None,
+    ) -> bool:
         """Send a rich reply; False means the old format has to be sent."""
         from .utils.formatting import ResponseFormatter
 
@@ -1004,7 +1023,7 @@ class MessageOrchestrator:
                     message.text, parse_mode=message.parse_mode
                 )
 
-        return await rich.send(update.message, parts, old_way)
+        return await rich.send(update.message, parts, old_way, markup, on_last)
 
     async def _flush_outbox(self, update: Update) -> None:
         """Send whatever Claude left in the outbox, right before its reply.
@@ -1045,6 +1064,9 @@ class MessageOrchestrator:
             if not allowed:
                 await update.message.reply_text(f"⏱️ {limit_message}")
                 return
+
+        await ignore_button.answered(update, context)
+        ignore_button.on_message(update, context)
 
         chat = update.message.chat
         await chat.send_action("typing")
@@ -1118,6 +1140,7 @@ class MessageOrchestrator:
 
         success = True
         rich_parts: Optional[List[str]] = None
+        ignore_kb: Optional[InlineKeyboardMarkup] = None
         try:
             claude_response = await claude_integration.run_command(
                 prompt=message_text,
@@ -1131,6 +1154,10 @@ class MessageOrchestrator:
                 effort=effort_command.current_effort(context),
                 steering=self._steering_for(user_id),
                 ask_user=self._make_asker(update),
+            )
+
+            ignore_kb = ignore_button.keyboard(
+                context, claude_response.session_id, force_new and not session_id
             )
 
             # New session created successfully — clear the one-shot flag
@@ -1214,7 +1241,8 @@ class MessageOrchestrator:
         await self._flush_outbox(update)
         await self._close_progress(progress_msg)
 
-        if await self._send_rich(update, rich_parts):
+        button_on: List[int] = []
+        if await self._send_rich(update, rich_parts, ignore_kb, button_on.append):
             formatted_messages = []
         for i, message in enumerate(formatted_messages):
             if not message.text or not message.text.strip():
@@ -1254,6 +1282,19 @@ class MessageOrchestrator:
                         ),
                     )
 
+        if ignore_kb:
+            try:
+                if not button_on:  # the reply went out in the old format
+                    sent = await update.message.reply_text(
+                        "Not needed?", reply_markup=ignore_kb
+                    )
+                    button_on.append(sent.message_id)
+                await ignore_button.shown(
+                    context, chat.id, claude_response.session_id, button_on[0]
+                )
+            except Exception as exc:
+                logger.warning("Ignore button could not be sent", error=str(exc))
+
         # Audit log
         audit_logger = context.bot_data.get("audit_logger")
         if audit_logger:
@@ -1269,6 +1310,8 @@ class MessageOrchestrator:
     ) -> None:
         """Process file upload -> Claude, minimal chrome."""
         user_id = update.effective_user.id
+        await ignore_button.answered(update, context)
+        ignore_button.on_message(update, context)
         document = update.message.document
 
         logger.info(
@@ -1447,6 +1490,8 @@ class MessageOrchestrator:
     ) -> None:
         """Process photo -> Claude, minimal chrome."""
         user_id = update.effective_user.id
+        await ignore_button.answered(update, context)
+        ignore_button.on_message(update, context)
 
         features = context.bot_data.get("features")
         image_handler = features.get_image_handler() if features else None
@@ -1529,6 +1574,8 @@ class MessageOrchestrator:
     ) -> None:
         """Transcribe voice message -> Claude, minimal chrome."""
         user_id = update.effective_user.id
+        await ignore_button.answered(update, context)
+        ignore_button.on_message(update, context)
 
         features = context.bot_data.get("features")
         voice_handler = features.get_voice_handler() if features else None

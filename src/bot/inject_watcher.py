@@ -1,7 +1,8 @@
 """Synthetic-message injector for self-wake.
 
 Watches disk for wake files; when one appears, reads JSON of the form
-`{"chat_id": int, "text": str, "user_id": int (optional)}`, builds a
+`{"chat_id": int, "text": str, "user_id": int (optional), "fresh": bool
+(optional: start a new session, with an Ignore button)}`, builds a
 synthetic Telegram Update with that text, and pushes it into the bot's
 update queue. The bot then processes it exactly as if a real user sent it.
 
@@ -35,6 +36,8 @@ from telegram import Update
 from telegram.error import BadRequest, NetworkError, RetryAfter
 from telegram.ext import Application
 
+from .handlers.ignore_button import FRESH_WAKE
+
 logger = structlog.get_logger()
 
 
@@ -45,7 +48,8 @@ POLL_INTERVAL_SECONDS = 2.0
 def _build_synthetic_update_payload(chat_id: int, text: str,
                                      user_id: Optional[int] = None,
                                      first_name: str = "AutoWake",
-                                     message_id: Optional[int] = None) -> dict:
+                                     message_id: Optional[int] = None,
+                                     fresh: bool = False) -> dict:
     """Construct a Telegram Update payload that looks like a private text message."""
     if user_id is None:
         user_id = chat_id
@@ -79,7 +83,8 @@ def _build_synthetic_update_payload(chat_id: int, text: str,
                 "id": user_id,
                 "is_bot": True,
                 "first_name": "AutoWake",
-                "username": "autowake",
+                # A notification starts its own session (handlers/ignore_button).
+                "username": FRESH_WAKE if fresh else "autowake",
             },
         },
     }
@@ -156,6 +161,7 @@ async def _inject(app: Application, path: Path) -> None:
 
     update_dict = _build_synthetic_update_payload(
         chat_id=chat_id, text=text, user_id=user_id, message_id=real_msg_id,
+        fresh=payload.get("fresh") is True,
     )
     update = Update.de_json(update_dict, bot)
     await app.update_queue.put(update)

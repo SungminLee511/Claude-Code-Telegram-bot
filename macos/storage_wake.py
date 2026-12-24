@@ -204,7 +204,7 @@ def main() -> None:
     if not users:
         sys.exit(f"no ALLOWED_USERS in {bot}.env")
     text = INTRO + "\n" + report(REPO / "data" / f"storage_{bot}.json")
-    send_wake(bot, int(users.group(1)), text)
+    send_wake(bot, int(users.group(1)), text, fresh=True)
     print(time.strftime("%F %T"), "sent to", bot)
 
 

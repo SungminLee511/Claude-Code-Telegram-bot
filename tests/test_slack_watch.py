@@ -54,7 +54,7 @@ def test_each_tag_is_reported_once(watch, tmp_path):
     again = sw.Watch("b", "U1", 7, watch.path)  # after a restart
     assert not again.take(tags, 1800)
     (wake,) = wakes(tmp_path)
-    assert wake["chat_id"] == 7
+    assert wake["chat_id"] == 7 and wake["fresh"] is True
     assert wake["text"].startswith("Slack tag: 박준범 in #0-dev")
     assert "DO NOT DO ANYTHING YET" in wake["text"] and "1500.25" in wake["text"]
 

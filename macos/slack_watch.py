@@ -110,13 +110,14 @@ def wake_text(tags: List[Dict[str, str]], me: str) -> str:
     return "\n".join(parts)
 
 
-def send_wake(bot: str, chat_id: int, text: str) -> None:
+def send_wake(bot: str, chat_id: int, text: str, fresh: bool = False) -> None:
+    """`fresh`: in a session of its own, with an Ignore button under the report."""
     folder = Path(os.environ.get("INJECT_DIR", "/tmp/claude_inject")) / bot
     folder.mkdir(parents=True, exist_ok=True)
     name = f"{time.time_ns()}-slack"
-    fresh = folder / f".{name}.tmp"
-    fresh.write_text(json.dumps({"chat_id": chat_id, "text": text}))
-    os.replace(fresh, folder / f"{name}.json")
+    draft = folder / f".{name}.tmp"
+    draft.write_text(json.dumps({"chat_id": chat_id, "text": text, "fresh": fresh}))
+    os.replace(draft, folder / f"{name}.json")
 
 
 class Watch:
@@ -151,7 +152,7 @@ class Watch:
             seen[key] = float(tag["ts"])
             new.append(tag)
         if new:
-            send_wake(self.bot, self.chat_id, wake_text(new, self.me))
+            send_wake(self.bot, self.chat_id, wake_text(new, self.me), fresh=True)
         self.state["looked"] = now
         old = now - 4 * OVERLAP_SECONDS
         self.state["seen"] = {k: t for k, t in seen.items() if t > old}

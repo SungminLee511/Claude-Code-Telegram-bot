@@ -364,11 +364,14 @@ async def send(
     message: Any,
     parts: Optional[List[str]],
     old_way: Callable[[str], Awaitable[None]],
+    markup: Any = None,
+    on_last: Optional[Callable[[int], None]] = None,
 ) -> bool:
     """Reply with the parts. False when none was sent, not even the first.
 
     A later part that Telegram refuses goes through `old_way` on its own.
     Pictures of a refused part are sent apart, so they arrive either way.
+    Buttons (`markup`) go under the last part; `on_last` gets its message id.
     """
     if not parts:
         return False
@@ -382,7 +385,10 @@ async def send(
                 if re.search(rf"{re.escape(_PICTURE_LINE)}{name}\b", part)
             }
             try:
-                await _send_part(message, part, i == 0, shown, pictures)
+                last = markup if i == len(parts) - 1 else None
+                sent = await _send_part(message, part, i == 0, shown, pictures, last)
+                if last and on_last:
+                    on_last(int(sent["message_id"]))
             except Exception as exc:
                 logger.warning("Rich reply refused", error=str(exc), part=i)
                 if i == 0:
@@ -396,8 +402,13 @@ async def send(
 
 
 async def _send_part(
-    message: Any, part: str, first: bool, shown: Dict[str, Path], pictures: Pictures
-) -> None:
+    message: Any,
+    part: str,
+    first: bool,
+    shown: Dict[str, Path],
+    pictures: Pictures,
+    markup: Any = None,
+) -> Any:
     rich_message: Dict[str, Any] = {"markdown": part}
     request: Dict[str, Any] = {"chat_id": message.chat_id, "rich_message": rich_message}
     if message.message_thread_id and message.is_topic_message:
@@ -407,6 +418,8 @@ async def _send_part(
             "message_id": message.message_id,
             "allow_sending_without_reply": True,
         }
+    if markup:
+        request["reply_markup"] = markup
     timeouts: Dict[str, float] = {}
     if shown:
         rich_message["media"] = media = []
@@ -418,4 +431,6 @@ async def _send_part(
                 {"id": name, "media": {"type": "photo", "media": upload.attach_uri}}
             )
         timeouts = {"read_timeout": 120, "write_timeout": 120}
-    await message.get_bot().do_api_request("sendRichMessage", request, **timeouts)
+    return await message.get_bot().do_api_request(
+        "sendRichMessage", request, **timeouts
+    )
