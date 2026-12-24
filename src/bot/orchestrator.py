@@ -169,6 +169,18 @@ TIMEOUT_WAKE_TEXT = (
     "with a wake (wake_after.sh / wake_when.sh)."
 )
 
+# A run that lost its connection to Claude is continued after this many seconds:
+# the n-th entry after the n-th failure in a row, then it gives up. The first
+# is short because a wake waits for the internet by itself (PatientRequest); the
+# later ones only matter when Telegram can be reached but Claude cannot.
+RECONNECT_WAKE_SECONDS = (5, 60, 300, 900, 1800, 1800, 1800, 1800)
+RECONNECT_WAKE_TEXT = (
+    "CONTINUE: your last turn was cut off because the internet connection was "
+    "lost. It is back. Carry on with the task you were doing; if my last message "
+    "got no answer, answer it now. First check what the cut-off step already "
+    "did, so that nothing is done twice."
+)
+
 
 class MessageOrchestrator:
     """Routes messages based on mode. Single entry point for all Telegram updates."""
@@ -753,6 +765,43 @@ class MessageOrchestrator:
             logger.warning("Could not schedule the timeout wake", error=str(exc))
             return False
 
+    def _wake_if_disconnected(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE, claude_response: Any
+    ) -> None:
+        """Schedule a continue-wake when a run lost its connection to Claude.
+
+        Adds a line to the reply saying so. Any run that did reach Claude resets
+        the count. Never raises.
+        """
+        try:
+            if not getattr(claude_response, "connection_lost", False):
+                context.user_data["reconnect_retries"] = 0
+                return
+            if getattr(claude_response, "interrupted", False):
+                return
+            tries = int(context.user_data.get("reconnect_retries", 0))
+            if tries >= len(RECONNECT_WAKE_SECONDS):
+                logger.warning("Claude stays unreachable; no more auto-continues")
+                context.user_data["reconnect_retries"] = 0
+                claude_response.content += (
+                    "\n\nI stopped retrying. Send \"continue\" to go on."
+                )
+                return
+            context.user_data["reconnect_retries"] = tries + 1
+
+            delay = RECONNECT_WAKE_SECONDS[tries]
+            self._spawn_wake(update, delay, RECONNECT_WAKE_TEXT)
+            logger.info(
+                "Connection lost: continue wake scheduled",
+                delay=delay,
+                attempt=tries + 1,
+            )
+            claude_response.content += (
+                "\n\n🔁 Session kept. I continue by myself once the connection is back."
+            )
+        except Exception as exc:
+            logger.warning("Could not schedule the reconnect wake", error=str(exc))
+
     def _make_stream_callback(
         self,
         verbose_level: int,
@@ -1070,6 +1119,7 @@ class MessageOrchestrator:
 
             formatter = ResponseFormatter(self.settings)
 
+            self._wake_if_disconnected(update, context, claude_response)
             response_content = claude_response.content
             if claude_response.interrupted:
                 response_content = (
@@ -1284,6 +1334,7 @@ class MessageOrchestrator:
             from .utils.formatting import ResponseFormatter
 
             formatter = ResponseFormatter(self.settings)
+            self._wake_if_disconnected(update, context, claude_response)
             response_content = claude_response.content
             if claude_response.interrupted:
                 response_content = (
@@ -1546,6 +1597,7 @@ class MessageOrchestrator:
         from .utils.formatting import ResponseFormatter
 
         formatter = ResponseFormatter(self.settings)
+        self._wake_if_disconnected(update, context, claude_response)
         response_content = claude_response.content
         if claude_response.interrupted:
             response_content = (response_content or "") + "\n\n_(Interrupted by user)_"

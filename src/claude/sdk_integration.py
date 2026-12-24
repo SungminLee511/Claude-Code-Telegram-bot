@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional
@@ -108,6 +109,9 @@ class ClaudeResponse:
     # window reopens (unix seconds), when the CLI said so.
     limit_hit: bool = False
     limit_resets_at: Optional[float] = None
+    # The run ended because Claude's API could not be reached. The session is
+    # intact and can simply be continued.
+    connection_lost: bool = False
     # Size of the conversation as the model last saw it. Not a running total:
     # every turn resends the whole history, so the newest turn's input count
     # *is* the current context size.
@@ -147,6 +151,32 @@ def _limit_hit(
         lowered = (content or "").lower()
         hit = any(phrase in lowered for phrase in _LIMIT_TEXT)
     return hit, resets
+
+
+# How the CLI words it once its own retries (about 3 minutes) are used up, e.g.
+# "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)"
+_CONNECTION_TEXT = re.compile(
+    r"\((?:ENOTFOUND|EAI_\w+|ETIMED?OUT|EPIPE|ECONN\w+|ENET\w+|EHOST\w+)\)"
+    r"|can't reach the api|no internet route|connection refused"
+    r"|connection to the api was lost|connection error|unable to connect"
+    r"|connection closed|timed out|stalled",
+    re.IGNORECASE,
+)
+
+
+def _connection_lost(messages: List[Any]) -> bool:
+    """Whether the run ended because the API could not be reached."""
+    for message in reversed(messages):
+        if isinstance(message, ResultMessage):
+            text = message.result or ""
+            return bool(
+                message.is_error
+                # An HTTP status means a server did answer.
+                and getattr(message, "api_error_status", None) is None
+                and text.startswith("API Error")
+                and _CONNECTION_TEXT.search(text)
+            )
+    return False
 
 
 def _last_model(messages: List[Any]) -> Optional[str]:
@@ -900,6 +930,7 @@ class ClaudeSDKManager:
                 no_text=no_text,
                 limit_hit=limit_hit,
                 limit_resets_at=limit_resets_at,
+                connection_lost=_connection_lost(messages),
                 context_tokens=_context_tokens(messages),
                 model_id=_last_model(messages),
             )
