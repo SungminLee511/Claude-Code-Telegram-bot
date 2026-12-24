@@ -25,6 +25,7 @@ from ..config.settings import Settings
 from ..exceptions import ClaudeCodeTelegramError
 from .features.registry import FeatureRegistry
 from .orchestrator import MessageOrchestrator
+from .patient_request import PatientRequest
 
 logger = structlog.get_logger()
 
@@ -58,12 +59,6 @@ class ClaudeCodeBot:
 
         builder.concurrent_updates(StopAwareUpdateProcessor())
 
-        # Configure connection settings
-        builder.connect_timeout(30)
-        builder.read_timeout(30)
-        builder.write_timeout(30)
-        builder.pool_timeout(30)
-
         # Explicitly set proxy from environment variables.
         # This is necessary because python-telegram-bot's Application.builder()
         # does not automatically use HTTP_PROXY/HTTPS_PROXY environment variables.
@@ -73,8 +68,19 @@ class ClaudeCodeBot:
 
         proxy_url = os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY")
         if proxy_url:
-            builder.proxy(proxy_url)
             logger.info("Proxy configured", proxy=proxy_url)
+
+        # Holds messages while the internet is away instead of losing them.
+        builder.request(
+            PatientRequest(
+                connection_pool_size=256,
+                proxy=proxy_url or None,
+                connect_timeout=30,
+                read_timeout=30,
+                write_timeout=30,
+                pool_timeout=30,
+            )
+        )
 
         self.app = builder.build()
 

@@ -32,6 +32,7 @@ from typing import Optional
 
 import structlog
 from telegram import Update
+from telegram.error import BadRequest, NetworkError, RetryAfter
 from telegram.ext import Application
 
 logger = structlog.get_logger()
@@ -93,13 +94,34 @@ def _claim_file(path: Path) -> Optional[str]:
         return None
 
 
-async def _fire_wake(app: Application, raw: str) -> None:
-    """Parse a claimed wake payload and inject it as a synthetic Update."""
+async def _fire_wake(app: Application, path: Path) -> None:
+    """Fire one wake file; leave it pending only if trying again can help."""
+    try:
+        await _inject(app, path)
+    except Exception as e:
+        # BadRequest counts as a NetworkError, but would fail again.
+        if isinstance(e, BadRequest) or not isinstance(e, (NetworkError, RetryAfter)):
+            _claim_file(path)
+        raise
+
+
+async def _inject(app: Application, path: Path) -> None:
+    """Inject a wake file as a synthetic Update.
+
+    The file is claimed only once Telegram has taken the notice. Until then it
+    stays pending, so a wake that comes due without internet, or while the bot
+    is being restarted, fires later instead of being lost.
+    """
     bot = app.bot
+    try:
+        raw = path.read_text()
+    except FileNotFoundError:
+        return
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError as e:
         logger.warning("inject_watcher: bad JSON", error=str(e), raw=raw[:200])
+        _claim_file(path)
         return
 
     chat_id = int(payload.get("chat_id", 0))
@@ -109,6 +131,7 @@ async def _fire_wake(app: Application, raw: str) -> None:
         user_id = int(user_id)
     if not text or not chat_id:
         logger.warning("inject_watcher: missing chat_id or text", payload=payload)
+        _claim_file(path)
         return
 
     # Send a placeholder bot-message first to get a REAL message_id from
@@ -119,6 +142,8 @@ async def _fire_wake(app: Application, raw: str) -> None:
         chat_id=chat_id,
         text=f"[auto-wake: {text[:80]}]",
     )
+    if _claim_file(path) is None:  # cancelled or taken meanwhile
+        return
     real_msg_id = placeholder.message_id
 
     update_dict = _build_synthetic_update_payload(
@@ -190,15 +215,11 @@ async def inject_watcher_loop(app: Application,
         try:
             # 1) Spool directory (FIFO, oldest-first), one wake per file.
             for path in _pending_files(spool_dir):
-                raw = _claim_file(path)
-                if raw is not None:
-                    await _fire_wake(app, raw)
+                await _fire_wake(app, path)
 
             # 2) Legacy single-file fallback (main bot / old tooling).
             if legacy_path is not None and legacy_path.exists():
-                raw = _claim_file(legacy_path)
-                if raw is not None:
-                    await _fire_wake(app, raw)
+                await _fire_wake(app, legacy_path)
         except Exception as e:  # noqa: BLE001
             logger.error("inject_watcher loop error", error=str(e))
 
