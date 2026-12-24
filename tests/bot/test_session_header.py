@@ -706,3 +706,34 @@ async def test_after_a_restart_the_last_session_is_named():
     assert await running_name(context, 7, "/home") == "New session"
     context.bot_data["claude_integration"] = None
     assert await running_name(context, 7, "/home") == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "event",
+    [
+        SimpleNamespace(
+            type="assistant", content="", tool_calls=[{"name": "Bash", "input": {}}]
+        ),
+        SimpleNamespace(type="assistant", content="Looking", tool_calls=None),
+    ],
+)
+async def test_the_name_stays_while_tools_are_listed(event):
+    import time
+
+    from src.bot.orchestrator import MessageOrchestrator
+
+    shown = []
+
+    async def edit_text(text, **kwargs):
+        shown.append(text)
+
+    orch = MessageOrchestrator.__new__(MessageOrchestrator)
+    on_stream = orch._make_stream_callback(
+        1, SimpleNamespace(edit_text=edit_text), [], time.time(),
+        session_name="A tidy session",
+    )
+    await on_stream(event)
+    first, *rest = shown[-1].splitlines()
+    assert first == "⏳ (0s) A tidy session"
+    assert "Bash" in rest[-1] or "Looking" in rest[-1]

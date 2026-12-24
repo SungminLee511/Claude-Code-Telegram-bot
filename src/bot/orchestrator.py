@@ -825,7 +825,7 @@ class MessageOrchestrator:
         reply_markup: Optional[InlineKeyboardMarkup] = None,
         draft_streamer: Optional[DraftStreamer] = None,
         interrupt_event: Optional[asyncio.Event] = None,
-        name: str = "",
+        session_name: str = "",
     ) -> Optional[Callable[[StreamUpdate], Any]]:
         """Create a stream callback for verbose progress updates.
 
@@ -888,7 +888,7 @@ class MessageOrchestrator:
                 if (now - last_edit_time[0]) >= 2.0 and tool_log:
                     last_edit_time[0] = now
                     new_text = self._format_verbose_progress(
-                        tool_log, verbose_level, start_time, name
+                        tool_log, verbose_level, start_time, session_name
                     )
                     try:
                         await progress_msg.edit_text(
@@ -1110,7 +1110,7 @@ class MessageOrchestrator:
             reply_markup=stop_kb,
             draft_streamer=draft_streamer,
             interrupt_event=interrupt_event,
-            name=await self._running_name(context, user_id),
+            session_name=await self._running_name(context, user_id),
         )
 
         # Independent typing heartbeat — stays alive even with no stream events
@@ -1357,7 +1357,7 @@ class MessageOrchestrator:
             start_time,
             reply_markup=stop_kb,
             interrupt_event=interrupt_event,
-            name=await self._running_name(context, user_id),
+            session_name=await self._running_name(context, user_id),
         )
 
         heartbeat = self._start_typing_heartbeat(chat)
@@ -1628,7 +1628,7 @@ class MessageOrchestrator:
             start_time,
             reply_markup=stop_kb,
             interrupt_event=interrupt_event,
-            name=await self._running_name(context, user_id),
+            session_name=await self._running_name(context, user_id),
         )
 
         heartbeat = self._start_typing_heartbeat(chat)
