@@ -2,7 +2,7 @@
 
 Claude has no way to hand you a file: it can write one to disk, but the bot is
 what talks to Telegram. So there is a drop box. Anything Claude puts in
-`<repo>/outbox/` is sent to the chat once the reply has gone out, and then
+`<repo>/outbox/` is sent to the chat right before the reply, and then
 deleted — the directory is a queue, not a folder you browse.
 
 Claude never sends or deletes anything itself. It writes a file and stops; the

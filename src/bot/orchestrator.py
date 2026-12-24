@@ -996,11 +996,11 @@ class MessageOrchestrator:
         return await rich.send(update.message, parts, old_way)
 
     async def _flush_outbox(self, update: Update) -> None:
-        """Send whatever Claude left in the outbox, after its reply.
+        """Send whatever Claude left in the outbox, right before its reply.
 
-        Runs after the text so the file arrives as an attachment to an answer
-        that has already explained it, and runs on every turn — including one
-        that failed — so a file written before an error still gets out.
+        The reply is then the last thing in the chat, below the files it talks
+        about. Runs on every turn, including one that failed, so a file written
+        before an error still gets out.
         """
         try:
             result = await outbox.deliver(update.message)
@@ -1197,6 +1197,7 @@ class MessageOrchestrator:
                 except Exception:
                     logger.debug("Draft flush failed in finally block", user_id=user_id)
 
+        await self._flush_outbox(update)
         await self._close_progress(progress_msg)
 
         if await self._send_rich(update, rich_parts):
@@ -1238,9 +1239,6 @@ class MessageOrchestrator:
                             update.message.message_id if i == 0 else None
                         ),
                     )
-
-
-        await self._flush_outbox(update)
 
         # Audit log
         audit_logger = context.bot_data.get("audit_logger")
@@ -1393,6 +1391,7 @@ class MessageOrchestrator:
             await self._schedule_limit_resume(update, context, claude_response)
             self._wake_if_timeout(update, context, None)
 
+            await self._flush_outbox(update)
             await self._close_progress(progress_msg)
 
             if await self._send_rich(update, rich_parts):
@@ -1658,6 +1657,7 @@ class MessageOrchestrator:
         await self._schedule_limit_resume(update, context, claude_response)
         self._wake_if_timeout(update, context, None)
 
+        await self._flush_outbox(update)
         await self._close_progress(progress_msg)
 
         if await self._send_rich(update, rich_parts):
@@ -1674,9 +1674,6 @@ class MessageOrchestrator:
             )
             if i < len(formatted_messages) - 1:
                 await asyncio.sleep(0.5)
-
-
-        await self._flush_outbox(update)
 
     async def _handle_unknown_command(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE

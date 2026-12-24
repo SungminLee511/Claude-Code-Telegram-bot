@@ -334,3 +334,55 @@ async def test_a_vanished_file_does_not_break_the_sweep(root, monkeypatch):
     result = await outbox.deliver(FakeMessage(), root)
 
     assert result.sent == []
+
+
+@pytest.mark.asyncio
+async def test_files_arrive_before_the_reply(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from src.bot import orchestrator as mod
+
+    order = []
+
+    def step(name, result=None):
+        async def run(*args, **kwargs):
+            order.append(name)
+            return result
+
+        return run
+
+    orch = mod.MessageOrchestrator.__new__(mod.MessageOrchestrator)
+    orch._active_requests = {}
+    orch.settings = SimpleNamespace(
+        approved_directory="/w", verbose_level=1, rich_replies=False,
+        session_header=False,
+    )
+    orch._start_typing_heartbeat = lambda chat: SimpleNamespace(cancel=lambda: None)
+    for name in ("_wake_if_disconnected", "_wake_if_empty", "_wake_if_timeout"):
+        monkeypatch.setattr(orch, name, MagicMock(), raising=False)
+    orch._schedule_limit_resume = AsyncMock()
+    orch._flush_outbox = step("files")
+    orch._close_progress = step("progress gone")
+    answer = SimpleNamespace(
+        session_id="s", content="hi", interrupted=False, tools_used=[]
+    )
+    context = SimpleNamespace(
+        user_data={"current_directory": "/w"},
+        bot_data={
+            "settings": orch.settings,
+            "claude_integration": SimpleNamespace(
+                run_command=AsyncMock(return_value=answer)
+            ),
+        },
+    )
+    for command in (mod.model_command, mod.effort_command):
+        monkeypatch.setattr(command, "bind_pending", lambda *a: None)
+    monkeypatch.setattr(mod.model_command, "current_model_id", lambda c: None)
+    monkeypatch.setattr(mod.effort_command, "current_effort", lambda c: None)
+    message = SimpleNamespace(message_id=1, reply_text=step("reply"))
+    await orch._handle_agentic_media_message(
+        update=SimpleNamespace(message=message),
+        context=context, prompt="p", progress_msg=None, user_id=7, chat=None,
+    )
+    assert order == ["files", "progress gone", "reply"]
