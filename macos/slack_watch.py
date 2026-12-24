@@ -47,9 +47,14 @@ around it, attached files, and links or repos it refers to if they matter.
    - who, where, when, and the link
    - what it is about, and what exactly is wanted from the user (or that it is \
 only for information), and how urgent it is
-   - your proposed next action, with the exact reply text if a reply makes sense \
-(in the language of the thread)
+   - your proposed next action, with the exact reply text if a reply makes sense
 3. Stop there and wait for the user's go.
+
+Write in Korean: your whole report, and the proposed reply, in the natural, polite \
+tone colleagues use on Slack (follow the thread's tone). Keep names, code and \
+technical terms as they are. Only if the thread itself is in another language, \
+write the proposed reply in that one. Go on in Korean when the user answers about \
+this tag, unless they ask for another language.
 
 Only reading is allowed until then: no Slack message, draft, reaction or canvas, \
 no change to files, code, Linear or anything else, no jobs started, no wakes. \
