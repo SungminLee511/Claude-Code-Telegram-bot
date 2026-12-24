@@ -315,6 +315,12 @@ def build_title(context, claude_response=None) -> Optional[str]:
 
 def build_header(context, claude_response=None) -> Optional[str]:
     """Build the HTML banner below a reply, or None. Name and start are on top."""
+    parts = header_parts(context, claude_response)
+    return "\n".join(part for part in parts if part) if parts else None
+
+
+def header_parts(context, claude_response=None) -> Optional[tuple]:
+    """The banner's pieces as HTML: details, limits, workers, wakes."""
     session_id = _session_id(context, claude_response)
     if not session_id:
         return None
@@ -355,14 +361,11 @@ def build_header(context, claude_response=None) -> Optional[str]:
     usage = "\n".join(
         text for text in (_usage_line(), _gpt_usage_line(codex)) if text
     )
-    if usage:
-        header = f"{header}\n{_esc(usage)}"
+    busy = None
     try:
         from ...engines import workers
 
         busy = workers.banner(bot_id)
-        if busy:
-            header = f"{header}\n{_esc(busy)}"
     except Exception as exc:  # decoration only
         logger.debug("session_header: workers failed", error=str(exc))
     try:
@@ -370,7 +373,7 @@ def build_header(context, claude_response=None) -> Optional[str]:
     except Exception as exc:  # the wake list must never cost us the banner
         logger.debug("session_header: wake scan failed", error=str(exc))
         wakes = None
-    return f"{header}\n{wakes}" if wakes else header
+    return header, _esc(usage), _esc(busy or ""), wakes or ""
 
 
 def _pending(bot_id: str, now: Optional[float] = None) -> List:

@@ -297,6 +297,13 @@ class Settings(BaseSettings):
     )
 
     # Output verbosity (0=quiet, 1=normal, 2=detailed)
+    rich_replies: bool = Field(
+        False,
+        description=(
+            "Send replies as Telegram rich messages (tables, headings, "
+            "fold-outs), falling back to the plain format if refused."
+        ),
+    )
     verbose_level: int = Field(
         1,
         description=(

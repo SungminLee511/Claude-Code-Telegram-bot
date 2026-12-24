@@ -6,6 +6,7 @@ conversational; commands exist only for the things a conversation cannot do
 """
 
 import asyncio
+import html
 import re
 import os
 import subprocess
@@ -41,6 +42,7 @@ from .utils.html_format import escape_html
 from .utils import outbox, uploads, usage_limits
 from .handlers import effort_command, model_command, orchestrator_command
 from .utils.progress_registry import ProgressRegistry
+from .utils import rich
 from .utils.session_header import attach_header
 
 logger = structlog.get_logger()
@@ -962,6 +964,37 @@ class MessageOrchestrator:
 
         return asker
 
+    def _rich_reply(
+        self,
+        content: str,
+        context: ContextTypes.DEFAULT_TYPE,
+        claude_response: Any = None,
+        tool_log: Optional[List[Dict[str, Any]]] = None,
+        start_time: float = 0.0,
+    ) -> Optional[List[str]]:
+        """The reply as a rich message, or None when this bot does not use them."""
+        if getattr(self.settings, "rich_replies", False) is not True:
+            return None
+        done = ""
+        if tool_log:
+            took = format_elapsed(time.time() - start_time)
+            done = rich.steps(tool_log, _tool_icon, took)
+        return rich.build(content, context, claude_response, done)
+
+    async def _send_rich(self, update: Update, parts: Optional[List[str]]) -> bool:
+        """Send a rich reply; False means the old format has to be sent."""
+        from .utils.formatting import ResponseFormatter
+
+        async def old_way(part: str) -> None:
+            for message in ResponseFormatter(self.settings).format_claude_response(
+                html.unescape(part)
+            ):
+                await update.message.reply_text(
+                    message.text, parse_mode=message.parse_mode
+                )
+
+        return await rich.send(update.message, parts, old_way)
+
     async def _flush_outbox(self, update: Update) -> None:
         """Send whatever Claude left in the outbox, after its reply.
 
@@ -1070,6 +1103,7 @@ class MessageOrchestrator:
         heartbeat = self._start_typing_heartbeat(chat)
 
         success = True
+        rich_parts: Optional[List[str]] = None
         try:
             claude_response = await claude_integration.run_command(
                 prompt=message_text,
@@ -1132,6 +1166,9 @@ class MessageOrchestrator:
             formatted_messages = attach_header(
                 formatted_messages, context, claude_response
             )
+            rich_parts = self._rich_reply(
+                response_content, context, claude_response, tool_log, start_time
+            )
             self._wake_if_empty(update, context, claude_response)
             self._wake_if_timeout(update, context, None)
             await self._schedule_limit_resume(update, context, claude_response)
@@ -1162,6 +1199,8 @@ class MessageOrchestrator:
 
         await self._close_progress(progress_msg)
 
+        if await self._send_rich(update, rich_parts):
+            formatted_messages = []
         for i, message in enumerate(formatted_messages):
             if not message.text or not message.text.strip():
                 continue
@@ -1296,11 +1335,12 @@ class MessageOrchestrator:
 
         verbose_level = self._get_verbose_level(context)
         tool_log: List[Dict[str, Any]] = []
+        start_time = time.time()
         on_stream = self._make_stream_callback(
             verbose_level,
             progress_msg,
             tool_log,
-            time.time(),
+            start_time,
             reply_markup=stop_kb,
             interrupt_event=interrupt_event,
         )
@@ -1346,12 +1386,17 @@ class MessageOrchestrator:
             formatted_messages = attach_header(
                 formatted_messages, context, claude_response
             )
+            rich_parts = self._rich_reply(
+                response_content, context, claude_response, tool_log, start_time
+            )
             self._wake_if_empty(update, context, claude_response)
             await self._schedule_limit_resume(update, context, claude_response)
             self._wake_if_timeout(update, context, None)
 
             await self._close_progress(progress_msg)
 
+            if await self._send_rich(update, rich_parts):
+                formatted_messages = []
             for i, message in enumerate(formatted_messages):
                 if not message.text or not message.text.strip():
                     continue
@@ -1555,11 +1600,12 @@ class MessageOrchestrator:
 
         verbose_level = self._get_verbose_level(context)
         tool_log: List[Dict[str, Any]] = []
+        start_time = time.time()
         on_stream = self._make_stream_callback(
             verbose_level,
             progress_msg,
             tool_log,
-            time.time(),
+            start_time,
             reply_markup=stop_kb,
             interrupt_event=interrupt_event,
         )
@@ -1605,12 +1651,17 @@ class MessageOrchestrator:
             response_content = (response_content or "") + "\n\n_(Interrupted by user)_"
         formatted_messages = formatter.format_claude_response(response_content)
         formatted_messages = attach_header(formatted_messages, context, claude_response)
+        rich_parts = self._rich_reply(
+            response_content, context, claude_response, tool_log, start_time
+        )
         self._wake_if_empty(update, context, claude_response)
         await self._schedule_limit_resume(update, context, claude_response)
         self._wake_if_timeout(update, context, None)
 
         await self._close_progress(progress_msg)
 
+        if await self._send_rich(update, rich_parts):
+            formatted_messages = []
         # Use MCP-collected images (from send_image_to_user tool calls).
         for i, message in enumerate(formatted_messages):
             if not message.text or not message.text.strip():
@@ -1857,9 +1908,12 @@ class MessageOrchestrator:
             if answer is None:
                 messages = [FormattedMessage("There is no session to ask about yet.")]
             else:
+                answer = f"💬 {answer or '(no answer)'}"
                 messages = ResponseFormatter(self.settings).format_claude_response(
-                    f"💬 {answer or '(no answer)'}"
+                    answer
                 )
+                if await self._send_rich(update, self._rich_reply(answer, None)):
+                    messages = []
         except Exception as exc:
             logger.error("Side question failed", error=str(exc), user_id=user_id)
             messages = [
