@@ -4,6 +4,9 @@ Telegram reads the model's Markdown itself (Bot API `sendRichMessage`), so this
 module only irons out where its reading differs from what the model meant, and
 puts the session's name, the steps taken and the banner around the reply.
 
+A picture on this machine, written as `![caption](/abs/path.png)`, is uploaded
+and shown at that spot; pictures on lines right below each other share a row.
+
 The library has no method for it yet, hence the direct API call. Whatever goes
 wrong, the caller still holds the reply in the old format and sends that.
 """
@@ -12,9 +15,14 @@ from __future__ import annotations
 
 import html
 import re
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence
+from urllib.parse import unquote
 
 import structlog
+from telegram import InputFile
+
+from .outbox import REPO_ROOT
 
 logger = structlog.get_logger()
 
@@ -24,6 +32,12 @@ _MAX_CHARS = 26000
 _MAX_LINES = 380
 _FOLD_CODE_OVER = 30
 _MAX_STEPS = 40
+_MAX_PICTURES = 50  # per message
+_MAX_PHOTO_BYTES = 10 * 1024 * 1024
+_PHOTOS = {".png", ".jpg", ".jpeg", ".webp"}
+_OTHER_PICTURES = {".gif", ".bmp", ".svg", ".tif", ".tiff", ".heic"}
+# Pictures made only for a reply; removed once they have been sent.
+PICTURES = REPO_ROOT / "pictures"
 
 _FENCE = re.compile(r"^(\s*)(`{3,}|~{3,})(.*)$")
 _CODE_SPAN = re.compile(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)")
@@ -31,14 +45,74 @@ _TABLE_RULE = re.compile(r"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?\s*$")
 _UNDERLINE = re.compile(r"^\s{0,3}(-{2,}|={2,})\s*$")
 _BLOCK_START = re.compile(r"^\s*([-*+]\s|\d+[.)]\s|#{1,6}\s|>|\||```|~~~)")
 _AUTOLINK = re.compile(r"<(https?://[^\s<>]+)>")
-_IMAGE = re.compile(r"!\[([^\]]*)\]\((\S+?)(?:\s+\"[^\"]*\")?\)")
+_IMAGE = re.compile(
+    r"!\[([^\]\n]*)\]\(\s*(<[^>\n]+>|[^)\n\"]+?)(?:\s+\"[^\"\n]*\")?\s*\)"
+)
+_PICTURE_LINE = "![](tg://photo?id="
+_PICTURE_ROW = re.compile(r"(?:^!\[\]\(tg://photo\?id=[^\n]*(?:\n|\Z)){2,}", re.M)
 # $x^2$ is a formula; $4/$20 and $HOME are not.
 _FORMULA = re.compile(r"\$\$?(?=\S)[^$\n]*[\\^_=][^$\n]*(?<=\S)\$\$?(?!\w)")
 
 
+class Pictures:
+    """The local pictures of one reply, read when the reply is put together."""
+
+    def __init__(self) -> None:
+        self.shown: Dict[str, Path] = {}
+        self.files: List[Path] = []  # pictures Telegram cannot show as a photo
+        self.data: Dict[Path, bytes] = {}
+        self._waiting: List[str] = []
+
+    def take(self, match: re.Match) -> str:
+        """Set a picture aside; returns what stays in its place in the text."""
+        caption, target = match[1].strip(), match[2].strip("<> ")
+        if re.match(r"https?://", target):
+            # A link: Telegram would fetch the address by itself.
+            return f"[{caption or target}]({target})"
+        path = Path(unquote(target.removeprefix("file://"))).expanduser()
+        if not path.is_file():
+            path = Path(target).expanduser()
+        kind = path.suffix.lower()
+        if not path.is_absolute() or kind not in _PHOTOS | _OTHER_PICTURES:
+            return f"{caption} ({target})".strip()
+        try:
+            self.data[path] = path.read_bytes()
+        except OSError:
+            return f"{caption} (picture not found: {target})".strip()
+        if (
+            kind not in _PHOTOS
+            or len(self.data[path]) > _MAX_PHOTO_BYTES
+            or len(self.shown) >= _MAX_PICTURES
+        ):
+            self.files.append(path)
+            return f"{caption or path.name} (sent as a file)"
+        name = f"p{len(self.shown)}"
+        self.shown[name] = path
+        title = html.escape(caption.replace('"', "”"), quote=False)
+        self._waiting.append(
+            f'{_PICTURE_LINE}{name} "{title}")' if title else f"{_PICTURE_LINE}{name})"
+        )
+        alone = not _IMAGE.sub("", match.string).strip()
+        return "" if alone else caption
+
+    def place(self, out: List[str]) -> None:
+        """Put the pictures set aside below what has been written so far."""
+        if not self._waiting:
+            return
+        if out and out[-1].strip() and not out[-1].startswith(_PICTURE_LINE):
+            out.append("")
+        out += self._waiting
+        self._waiting = []
+
+
+class Parts(List[str]):
+    """The messages of a reply, with the pictures they show."""
+
+    pictures: Pictures
+
+
 def _plain(text: str) -> str:
     """One stretch of prose, outside code and formulas."""
-    text = _IMAGE.sub(lambda m: f"[{m[1] or m[2]}]({m[2]})", text)
     text = _AUTOLINK.sub(r"\1", text)
     # Unescaped, `<path>` would be taken for a tag and vanish.
     text = text.replace("&", "&amp;").replace("<", "&lt;")
@@ -73,8 +147,9 @@ def _code_block(lines: List[str]) -> str:
     return "\n" + _fold(f"{name}{count} lines", block) + "\n"
 
 
-def prepare(markdown: str) -> str:
+def prepare(markdown: str, pictures: Optional[Pictures] = None) -> str:
     """The model's Markdown, in the form Telegram reads the same way."""
+    pictures = pictures or Pictures()
     lines = markdown.replace("\r\n", "\n").strip("\n").split("\n")
     out: List[str] = []
     code: List[str] = []
@@ -102,11 +177,20 @@ def prepare(markdown: str) -> str:
             continue
 
         following = lines[i + 1] if i + 1 < len(lines) else ""
+        written = _around(_CODE_SPAN, line, lambda t: _IMAGE.sub(pictures.take, t))
+        if line.strip() and not written.strip():
+            if not in_table:
+                pictures.place(out)
+                continue
+        line = written
+        if out and out[-1].startswith(_PICTURE_LINE) and line.strip():
+            out.append("")
         if in_table:
             if "|" in line:
                 out.append(line if _TABLE_RULE.match(line) else _line(line))
                 continue
             in_table = False
+            pictures.place(out)
             if line.strip():
                 out.append("")
         if "|" in line and _TABLE_RULE.match(following):
@@ -122,10 +206,14 @@ def prepare(markdown: str) -> str:
         if text.strip() and following.strip() and not _BLOCK_START.match(following):
             text = text.rstrip() + "  "  # keep the line break
         out.append(text)
+        pictures.place(out)
 
     if fence:
         out.append(_code_block(code + [fence]))
-    return "\n".join(out)
+    pictures.place(out)
+    return _PICTURE_ROW.sub(
+        lambda m: f"<tg-collage>\n{m[0].rstrip()}\n</tg-collage>\n", "\n".join(out)
+    )
 
 
 def split(markdown: str) -> Optional[List[str]]:
@@ -206,10 +294,14 @@ def build(
     context: Any = None,
     claude_response: Any = None,
     steps_block: str = "",
-) -> Optional[List[str]]:
+) -> Optional[Parts]:
     """The whole reply as rich Markdown parts, or None to use the old format."""
     try:
-        parts = split(prepare(markdown)) if markdown and markdown.strip() else None
+        if not markdown or not markdown.strip():
+            return None
+        pictures = Pictures()
+        parts = Parts(split(prepare(markdown, pictures)) or [])
+        parts.pictures = pictures
         if not parts or not parts[0]:
             return None
         title, banner = None, None
@@ -246,34 +338,82 @@ def _around_reply(context: Any, claude_response: Any):
     return title, "\n\n".join(banner)
 
 
+async def _send_apart(message: Any, pictures: Pictures, paths: List[Path]) -> None:
+    """Pictures as messages of their own, as photos where that works."""
+    for path in paths:
+        try:
+            if path in pictures.files:
+                raise ValueError("not a photo")
+            await message.reply_photo(pictures.data[path], filename=path.name)
+        except Exception:
+            try:
+                await message.reply_document(pictures.data[path], filename=path.name)
+            except Exception as exc:
+                logger.warning("Picture not sent", path=str(path), error=str(exc))
+
+
+def _clean_up(pictures: Pictures) -> None:
+    for path in pictures.data:
+        if path.resolve().parent == PICTURES.resolve():
+            path.unlink(missing_ok=True)
+
+
 async def send(
     message: Any,
     parts: Optional[List[str]],
     old_way: Callable[[str], Awaitable[None]],
 ) -> bool:
-    """Reply with the parts. False when nothing was sent, not even the first.
+    """Reply with the parts. False when none was sent, not even the first.
 
     A later part that Telegram refuses goes through `old_way` on its own.
+    Pictures of a refused part are sent apart, so they arrive either way.
     """
     if not parts:
         return False
-    for i, part in enumerate(parts):
-        request: Dict[str, Any] = {
-            "chat_id": message.chat_id,
-            "rich_message": {"markdown": part},
-        }
-        if message.message_thread_id and message.is_topic_message:
-            request["message_thread_id"] = message.message_thread_id
-        if i == 0:
-            request["reply_parameters"] = {
-                "message_id": message.message_id,
-                "allow_sending_without_reply": True,
+    pictures = getattr(parts, "pictures", None) or Pictures()
+    try:
+        await _send_apart(message, pictures, pictures.files)
+        for i, part in enumerate(parts):
+            shown = {
+                name: path
+                for name, path in pictures.shown.items()
+                if re.search(rf"{re.escape(_PICTURE_LINE)}{name}\b", part)
             }
-        try:
-            await message.get_bot().do_api_request("sendRichMessage", request)
-        except Exception as exc:
-            logger.warning("Rich reply refused", error=str(exc), part=i)
-            if i == 0:
-                return False
-            await old_way(part)
-    return True
+            try:
+                await _send_part(message, part, i == 0, shown, pictures)
+            except Exception as exc:
+                logger.warning("Rich reply refused", error=str(exc), part=i)
+                if i == 0:
+                    await _send_apart(message, pictures, list(pictures.shown.values()))
+                    return False
+                await _send_apart(message, pictures, list(shown.values()))
+                await old_way(part)
+        return True
+    finally:
+        _clean_up(pictures)
+
+
+async def _send_part(
+    message: Any, part: str, first: bool, shown: Dict[str, Path], pictures: Pictures
+) -> None:
+    rich_message: Dict[str, Any] = {"markdown": part}
+    request: Dict[str, Any] = {"chat_id": message.chat_id, "rich_message": rich_message}
+    if message.message_thread_id and message.is_topic_message:
+        request["message_thread_id"] = message.message_thread_id
+    if first:
+        request["reply_parameters"] = {
+            "message_id": message.message_id,
+            "allow_sending_without_reply": True,
+        }
+    timeouts: Dict[str, float] = {}
+    if shown:
+        rich_message["media"] = media = []
+        for name, path in shown.items():
+            # Sent along as a field of its own, which the media entry points to.
+            upload = InputFile(pictures.data[path], filename=path.name, attach=True)
+            request[name] = upload
+            media.append(
+                {"id": name, "media": {"type": "photo", "media": upload.attach_uri}}
+            )
+        timeouts = {"read_timeout": 120, "write_timeout": 120}
+    await message.get_bot().do_api_request("sendRichMessage", request, **timeouts)

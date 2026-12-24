@@ -123,3 +123,72 @@ async def test_a_refused_later_part_is_sent_the_old_way():
     old_way = AsyncMock()
     assert await rich.send(message, ["a", "b"], old_way)
     old_way.assert_awaited_once_with("b")
+
+
+@pytest.fixture()
+def plots(tmp_path):
+    for name in ("a.png", "b c.jpg", "d.svg"):
+        (tmp_path / name).write_bytes(b"x")
+    return tmp_path
+
+
+def test_a_local_picture_gets_its_place(plots):
+    pictures = rich.Pictures()
+    out = rich.prepare(f"before\n![Loss <1>]({plots}/a.png)\nafter", pictures)
+    assert out.split("\n") == [
+        "before  ", "", '![](tg://photo?id=p0 "Loss &lt;1>")', "", "after",
+    ] or '\n\n![](tg://photo?id=p0 "Loss &lt;1&gt;")\n\nafter' in out
+    assert pictures.shown == {"p0": plots / "a.png"}
+
+
+def test_pictures_below_each_other_share_a_row(plots):
+    out = rich.prepare(f"![]({plots}/a.png)\n![x]({plots}/b c.jpg)\n\nend")
+    assert out.startswith(
+        '<tg-collage>\n![](tg://photo?id=p0)\n![](tg://photo?id=p1 "x")\n</tg-collage>\n'
+    )
+
+
+def test_pictures_in_text_and_tables_go_below(plots):
+    pic = f"![cap]({plots}/a.png)"
+    assert rich.prepare(f"see {pic} here") == (
+        'see cap here\n\n![](tg://photo?id=p0 "cap")'
+    )
+    out = rich.prepare(f"| a |b|\n|---|---|\n| {pic} |2|\n| 3 |4|")
+    assert out.endswith('| cap |2|\n| 3 |4|\n\n![](tg://photo?id=p0 "cap")')
+
+
+def test_what_cannot_be_shown_is_said(plots):
+    pictures = rich.Pictures()
+    assert "not found" in rich.prepare("![x](/no/such.png)", pictures)
+    assert "/etc/passwd" in rich.prepare("![x](/etc/passwd)", pictures)
+    assert not pictures.data
+    assert "sent as a file" in rich.prepare(f"![x]({plots}/d.svg)", pictures)
+    assert pictures.files == [plots / "d.svg"]
+
+
+def test_a_picture_in_code_is_code(plots):
+    for text in (f"`![x]({plots}/a.png)`", f"```\n![x]({plots}/a.png)\n```"):
+        assert rich.prepare(text) == text
+
+
+@pytest.mark.asyncio
+async def test_pictures_are_uploaded_then_cleaned_up(plots, monkeypatch):
+    monkeypatch.setattr(rich, "PICTURES", plots)
+    parts = rich.build(f"hi\n\n![x]({plots}/a.png)")
+    message, api = make_message()
+    assert await rich.send(message, parts, AsyncMock())
+    request = api.await_args.args[1]
+    (entry,) = request["rich_message"]["media"]
+    assert entry["id"] == "p0"
+    assert entry["media"]["media"] == request["p0"].attach_uri
+    assert not (plots / "a.png").exists() and (plots / "d.svg").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_refused_reply_still_delivers_its_pictures(plots):
+    parts = rich.build(f"![x]({plots}/a.png)")
+    message, _ = make_message(side_effect=RuntimeError("no"))
+    message.reply_photo = AsyncMock()
+    assert not await rich.send(message, parts, AsyncMock())
+    message.reply_photo.assert_awaited_once()
+    assert (plots / "a.png").exists()  # not ours to delete
