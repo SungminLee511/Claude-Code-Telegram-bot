@@ -189,6 +189,10 @@ RECONNECT_WAKE_TEXT = (
 )
 
 
+# Seconds between two updates of the working message.
+PROGRESS_SECONDS = 2.0
+
+
 class MessageOrchestrator:
     """Routes messages based on mode. Single entry point for all Telegram updates."""
 
@@ -545,7 +549,7 @@ class MessageOrchestrator:
             kind = entry.get("kind", "tool")
             if kind == "text":
                 # Claude's intermediate reasoning/commentary
-                snippet = entry.get("detail", "")
+                snippet = entry.get("detail", "").split("\n", 1)[0].strip()[:120]
                 if verbose_level >= 2:
                     lines.append(f"\U0001f4ac {snippet}")
                 else:
@@ -851,6 +855,38 @@ class MessageOrchestrator:
             return None
 
         last_edit_time = [0.0]  # mutable container for closure
+        waiting: List[asyncio.Task] = []  # an update held back by the pace
+
+        def over() -> bool:
+            if interrupt_event is not None and interrupt_event.is_set():
+                return True
+            registry = getattr(self, "progress_registry", None)
+            return registry is not None and not registry.has(
+                progress_msg.chat_id, progress_msg.message_id
+            )
+
+        async def _show() -> None:
+            last_edit_time[0] = time.time()
+            try:
+                if getattr(self.settings, "rich_replies", False) is True:
+                    first = working_line(session_name, time.time() - start_time)
+                    text = rich.progress(first, tool_log, _tool_icon)
+                    if await rich.edit(progress_msg, text, reply_markup):
+                        return
+                await progress_msg.edit_text(
+                    self._format_verbose_progress(
+                        tool_log, verbose_level, start_time, session_name
+                    ),
+                    reply_markup=reply_markup,
+                )
+            except Exception as exc:
+                logger.debug("Progress not updated", error=str(exc))
+
+        async def _show_later(delay: float) -> None:
+            await asyncio.sleep(delay)
+            waiting.clear()
+            if not over():  # the reply may be out by now
+                await _show()
 
         async def _on_stream(update_obj: StreamUpdate) -> None:
             # Stop all streaming activity after interrupt
@@ -882,7 +918,7 @@ class MessageOrchestrator:
                     if first_line:
                         if verbose_level >= 1:
                             tool_log.append(
-                                {"kind": "text", "detail": first_line[:120]}
+                                {"kind": "text", "detail": text}
                             )
                         if draft_streamer:
                             await draft_streamer.append_tool(
@@ -895,20 +931,17 @@ class MessageOrchestrator:
                 if update_obj.type == "stream_delta":
                     await draft_streamer.append_text(update_obj.content)
 
-            # Throttle progress message edits to avoid Telegram rate limits
-            if not draft_streamer and verbose_level >= 1:
-                now = time.time()
-                if (now - last_edit_time[0]) >= 2.0 and tool_log:
-                    last_edit_time[0] = now
-                    new_text = self._format_verbose_progress(
-                        tool_log, verbose_level, start_time, session_name
-                    )
-                    try:
-                        await progress_msg.edit_text(
-                            new_text, reply_markup=reply_markup
-                        )
-                    except Exception:
-                        pass
+            # Keep to a pace Telegram accepts. What comes too soon is shown a
+            # little later, not dropped. A remark alone always waits: it may be
+            # the answer itself, which is about to arrive as the reply.
+            if not draft_streamer and verbose_level >= 1 and tool_log and not waiting:
+                wait = PROGRESS_SECONDS - (time.time() - last_edit_time[0])
+                if not update_obj.tool_calls:
+                    wait = PROGRESS_SECONDS
+                if wait > 0:
+                    waiting.append(asyncio.create_task(_show_later(wait)))
+                else:
+                    await _show()
 
         return _on_stream
 
@@ -993,17 +1026,11 @@ class MessageOrchestrator:
         content: str,
         context: ContextTypes.DEFAULT_TYPE,
         claude_response: Any = None,
-        tool_log: Optional[List[Dict[str, Any]]] = None,
-        start_time: float = 0.0,
     ) -> Optional[List[str]]:
         """The reply as a rich message, or None when this bot does not use them."""
         if getattr(self.settings, "rich_replies", False) is not True:
             return None
-        done = ""
-        if tool_log:
-            took = format_elapsed(time.time() - start_time)
-            done = rich.steps(tool_log, _tool_icon, took)
-        return rich.build(content, context, claude_response, done)
+        return rich.build(content, context, claude_response)
 
     async def _send_rich(
         self,
@@ -1208,7 +1235,7 @@ class MessageOrchestrator:
                 formatted_messages, context, claude_response
             )
             rich_parts = self._rich_reply(
-                response_content, context, claude_response, tool_log, start_time
+                response_content, context, claude_response
             )
             self._wake_if_empty(update, context, claude_response)
             self._wake_if_timeout(update, context, None)
@@ -1445,7 +1472,7 @@ class MessageOrchestrator:
                 formatted_messages, context, claude_response
             )
             rich_parts = self._rich_reply(
-                response_content, context, claude_response, tool_log, start_time
+                response_content, context, claude_response
             )
             self._wake_if_empty(update, context, claude_response)
             await self._schedule_limit_resume(update, context, claude_response)
@@ -1720,7 +1747,7 @@ class MessageOrchestrator:
         formatted_messages = formatter.format_claude_response(response_content)
         formatted_messages = attach_header(formatted_messages, context, claude_response)
         rich_parts = self._rich_reply(
-            response_content, context, claude_response, tool_log, start_time
+            response_content, context, claude_response
         )
         self._wake_if_empty(update, context, claude_response)
         await self._schedule_limit_resume(update, context, claude_response)

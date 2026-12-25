@@ -62,18 +62,47 @@ def test_long_replies_are_cut_outside_code_and_folds():
     assert rich.split("z" * 40000) is None
 
 
-def test_steps_are_counted_escaped_and_folded():
-    log = [
-        {"kind": "text", "detail": "Look <first>"},
-        {"kind": "tool", "name": "Bash", "detail": "ls *_a* > b"},
-        {"kind": "tool", "name": "Read", "detail": ""},
-        {"kind": "text", "detail": "The answer"},
-    ]
-    out = rich.steps(log, lambda name: "🔧", "12s")
-    assert "2 steps · 12s" in out
-    assert "&lt;first&gt;" in out and "ls *_a* &gt; b" in out
-    assert "The answer" not in out
-    assert rich.steps(log[:1], lambda name: "", "1s") == ""
+def tool(name="Bash", detail=""):
+    return {"kind": "tool", "name": name, "detail": detail}
+
+
+def said(text):
+    return {"kind": "text", "detail": text}
+
+
+def test_progress_folds_every_tool_and_shows_all_that_was_said():
+    long = "I look at <first>. " * 30
+    log = [said(long), tool(detail="ls *_a* > b")] + [tool("Read")] * 60
+    out = rich.progress("⏳ (2s) A <name>", log + [said("One\n\nTwo")], lambda n: "🔧")
+    folded = out[out.index("<details>") : out.index("</details>")]
+    rest = out.replace(folded, "")
+    assert "61 tools" in folded and folded.count("Read") == 60
+    assert "ls *_a* &gt; b" in folded
+    assert rest.count("I look at &lt;first>.") == 30
+    assert rest.rstrip().endswith("💬 One\n\nTwo") and "A &lt;name&gt;" in rest
+    assert "<details>" not in rich.progress("x", [said("hi")], lambda n: "")
+
+
+def test_progress_stays_within_telegrams_limits():
+    log = [tool("Bash", "x" * 80), said("word " * 100)] * 400
+    out = rich.progress("⏳", log, lambda n: "🔧")
+    assert len(out) < 32768 and out.count("earlier") == 2
+    assert len(rich.progress("⏳", [said("<b> " * 9000)], lambda n: "")) < 32768
+    lines = rich.progress("⏳", [said("a\nb\nc")] * 400, lambda n: "")
+    assert lines.count("\n") < 1000 and lines.count("💬") < 150
+
+
+@pytest.mark.asyncio
+async def test_a_refused_edit_is_reported_but_no_change_is_fine():
+    from telegram.error import BadRequest
+
+    message, api = make_message()
+    assert await rich.edit(message, "a", "kb")
+    assert api.await_args.args[1]["reply_markup"] == "kb"
+    message, _ = make_message(side_effect=BadRequest("Message is not modified"))
+    assert await rich.edit(message, "a")
+    message, _ = make_message(side_effect=BadRequest("Can't parse"))
+    assert not await rich.edit(message, "a")
 
 
 def test_the_whole_banner_is_in_sight(monkeypatch):

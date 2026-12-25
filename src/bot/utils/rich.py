@@ -2,7 +2,8 @@
 
 Telegram reads the model's Markdown itself (Bot API `sendRichMessage`), so this
 module only irons out where its reading differs from what the model meant, and
-puts the session's name, the steps taken and the banner around the reply.
+puts the session's name and the banner around the reply. The message shown while
+a reply is made is one too, with the tools folded.
 
 A picture on this machine, written as `![caption](/abs/path.png)`, is uploaded
 and shown at that spot; pictures on lines right below each other share a row.
@@ -15,23 +16,32 @@ from __future__ import annotations
 
 import html
 import re
+import warnings
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence
 from urllib.parse import unquote
 
 import structlog
 from telegram import InputFile
+from telegram.error import BadRequest
+from telegram.warnings import PTBUserWarning
 
 from .outbox import REPO_ROOT
 
 logger = structlog.get_logger()
 
-# Telegram allows 32768 characters and 500 blocks; the name, steps and banner
+# The library's own method for it cannot edit into a rich message.
+warnings.filterwarnings("ignore", ".*editMessageText.*", PTBUserWarning)
+
+# Telegram allows 32768 characters and 500 blocks; the name and the banner
 # need some of both.
 _MAX_CHARS = 26000
 _MAX_LINES = 380
 _FOLD_CODE_OVER = 30
-_MAX_STEPS = 40
+# The working message: folded tools, and what was said.
+_MAX_TOOL_CHARS = 9000
+_MAX_SAID_CHARS = 18000
+_MAX_SAID_LINES = 300
 _MAX_PICTURES = 50  # per message
 _MAX_PHOTO_BYTES = 10 * 1024 * 1024
 _PHOTOS = {".png", ".jpg", ".jpeg", ".webp"}
@@ -269,36 +279,80 @@ def _html_lines(text: str) -> str:
     return f"<p>{'<br>'.join(lines)}</p>"
 
 
-def steps(log: Sequence[Dict[str, Any]], icon: Callable[[str], str], took: str) -> str:
-    """What was done on the way to the reply, folded; empty when nothing was."""
-    entries = list(log)
-    # The last remark is the start of the reply itself.
-    if entries and entries[-1].get("kind") == "text":
-        entries.pop()
-    count = sum(1 for e in entries if e.get("kind") != "text")
-    if not count:
-        return ""
-    shown = []
-    for entry in entries[-_MAX_STEPS:]:
-        detail = html.escape(" ".join((entry.get("detail") or "").split()))
+def progress(
+    first: str, log: Sequence[Dict[str, Any]], icon: Callable[[str], str]
+) -> str:
+    """The message shown while a reply is made: what was said, tools folded.
+
+    Everything, up to Telegram's limits; past them the oldest is left out.
+    """
+    tools, said = [], []
+    for entry in log:
         if entry.get("kind") == "text":
-            shown.append(f"💬 <i>{detail}</i>")
-        else:
-            name = html.escape(entry["name"])
-            code = f" <code>{detail}</code>" if detail else ""
-            shown.append(f"{icon(entry['name'])} {name}{code}")
-    hidden = len(entries) - len(shown)
-    if hidden:
-        shown.insert(0, f"… {hidden} earlier")
-    plural = "step" if count == 1 else "steps"
-    return _fold(f"{count} {plural} · {took}", _html_lines("\n".join(shown)))
+            said.append(_said(entry.get("detail") or ""))
+            continue
+        detail = html.escape(" ".join((entry.get("detail") or "").split()))
+        code = f" <code>{detail}</code>" if detail else ""
+        tools.append(f"{icon(entry['name'])} {html.escape(entry['name'])}{code}")
+    blocks = [_html_lines(html.escape(first))]
+    if tools:
+        shown = _newest(tools, _MAX_TOOL_CHARS, len(tools))
+        if len(shown) < len(tools):
+            shown.insert(0, f"… {len(tools) - len(shown)} earlier")
+        plural = "tool" if len(tools) == 1 else "tools"
+        blocks.append(_fold(f"🔧 {len(tools)} {plural}", _html_lines("\n".join(shown))))
+    shown = _newest(said, _MAX_SAID_CHARS, _MAX_SAID_LINES)
+    if len(shown) < len(said):
+        blocks.append(f"… {len(said) - len(shown)} earlier")
+    return "\n\n".join(blocks + shown)
+
+
+def _said(text: str) -> str:
+    """One remark, whole, as Telegram Markdown. Pictures wait for the reply."""
+    text = _IMAGE.sub(lambda m: m[1] or "picture", text.strip())
+    if len(text) > _MAX_SAID_CHARS // 2:  # an answer rather than a remark
+        cut = html.escape(text[: _MAX_SAID_CHARS // 2])
+        return _html_lines(f"💬 {cut} …")
+    lines = text.split("\n")
+    block = _BLOCK_START.match(text) or (len(lines) > 1 and _TABLE_RULE.match(lines[1]))
+    return prepare(f"💬\n\n{text}" if block else f"💬 {text}")
+
+
+def _newest(items: List[str], chars: int, lines: int) -> List[str]:
+    """The last items that fit."""
+    kept: List[str] = []
+    for item in reversed(items):
+        chars -= len(item) + 5
+        lines -= item.count("\n") + 1
+        if kept and (chars < 0 or lines < 0):
+            break
+        kept.insert(0, item)
+    return kept
+
+
+async def edit(message: Any, markdown: str, markup: Any = None) -> bool:
+    """Replace a message by a rich one. False when Telegram refuses it."""
+    request: Dict[str, Any] = {
+        "chat_id": message.chat_id,
+        "message_id": message.message_id,
+        "rich_message": {"markdown": markdown},
+    }
+    if markup:
+        request["reply_markup"] = markup
+    try:
+        await message.get_bot().do_api_request("editMessageText", request)
+    except BadRequest as exc:
+        if "not modified" in str(exc).lower():
+            return True
+        logger.debug("Rich progress refused", error=str(exc))
+        return False
+    return True
 
 
 def build(
     markdown: str,
     context: Any = None,
     claude_response: Any = None,
-    steps_block: str = "",
 ) -> Optional[Parts]:
     """The whole reply as rich Markdown parts, or None to use the old format."""
     try:
@@ -313,8 +367,6 @@ def build(
         if context is not None:
             title, banner = _around_reply(context, claude_response)
         top = [_html_lines(title), "<hr/>"] if title else []
-        if steps_block:
-            top.append(steps_block)
         parts[0] = "\n\n".join(top + [parts[0]])
         if banner:
             parts[-1] = f"{parts[-1]}\n\n<hr/>\n\n{banner}"

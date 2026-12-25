@@ -78,6 +78,12 @@ class ProgressRegistry:
         if len(remaining) != len(entries):
             self._write(remaining)
 
+    def has(self, chat_id: int, message_id: int) -> bool:
+        return any(
+            e["chat_id"] == chat_id and e["message_id"] == message_id
+            for e in self._read()
+        )
+
     def drain(self) -> List[Dict[str, int]]:
         """Return everything still recorded and forget it."""
         entries = self._read()

@@ -2,6 +2,8 @@
 
 from types import SimpleNamespace
 
+import asyncio
+
 import pytest
 
 from src.bot.utils.formatting import FormattedMessage
@@ -718,22 +720,53 @@ async def test_after_a_restart_the_last_session_is_named():
         SimpleNamespace(type="assistant", content="Looking", tool_calls=None),
     ],
 )
-async def test_the_name_stays_while_tools_are_listed(event):
+async def test_the_name_stays_while_tools_are_listed(event, monkeypatch):
     import time
 
-    from src.bot.orchestrator import MessageOrchestrator
+    from src.bot import orchestrator as mod
 
+    monkeypatch.setattr(mod, "PROGRESS_SECONDS", 0.01)
     shown = []
 
     async def edit_text(text, **kwargs):
         shown.append(text)
 
-    orch = MessageOrchestrator.__new__(MessageOrchestrator)
+    orch = mod.MessageOrchestrator.__new__(mod.MessageOrchestrator)
+    orch.settings = SimpleNamespace(rich_replies=False)
     on_stream = orch._make_stream_callback(
         1, SimpleNamespace(edit_text=edit_text), [], time.time(),
         session_name="A tidy session",
     )
     await on_stream(event)
+    await asyncio.sleep(0.05)  # what comes too soon is shown later
     first, *rest = shown[-1].splitlines()
     assert first == "⏳ (0s) A tidy session"
     assert "Bash" in rest[-1] or "Looking" in rest[-1]
+
+
+@pytest.mark.asyncio
+async def test_a_late_update_does_not_touch_a_finished_message(monkeypatch, tmp_path):
+    import time
+
+    from src.bot import orchestrator as mod
+    from src.bot.utils.progress_registry import ProgressRegistry
+
+    monkeypatch.setattr(mod, "PROGRESS_SECONDS", 0.02)
+    shown = []
+
+    async def edit_text(text, **kwargs):
+        shown.append(text)
+
+    orch = mod.MessageOrchestrator.__new__(mod.MessageOrchestrator)
+    orch.settings = SimpleNamespace(rich_replies=False)
+    orch.progress_registry = ProgressRegistry(tmp_path / "p.json")
+    message = SimpleNamespace(edit_text=edit_text, chat_id=1, message_id=2)
+    event = SimpleNamespace(type="assistant", content="The answer", tool_calls=None)
+    for still_open in (True, False):
+        orch.progress_registry.add(1, 2)
+        on_stream = orch._make_stream_callback(1, message, [], time.time())
+        await on_stream(event)
+        if not still_open:
+            orch.progress_registry.discard(1, 2)
+        await asyncio.sleep(0.06)
+        assert len(shown) == 1
