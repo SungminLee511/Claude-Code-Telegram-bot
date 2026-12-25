@@ -87,8 +87,10 @@ def make(text):
     orch.settings = SimpleNamespace(approved_directory="/w")
     orch._spawn_wake = lambda update, seconds, t: orch.wakes.append((seconds, t))
     orch._start_typing_heartbeat = lambda chat: SimpleNamespace(cancel=lambda: None)
+    message = Msg(text)
     update = SimpleNamespace(
-        message=Msg(text), effective_user=SimpleNamespace(id=7)
+        message=message, effective_message=message,
+        effective_user=SimpleNamespace(id=7),
     )
     context = SimpleNamespace(user_data={}, bot_data={})
     return orch, update, context
@@ -247,3 +249,38 @@ async def test_the_button_opens_a_reply_box_once_known(no_asides):
     await aside_chat.reply_callback(update, None)
     assert message.replies[0].text == aside_chat.PROMPT
     assert aside_chat._asides[(42, 6)] == aside_chat._asides[(42, 5)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("running", [None, True, False])  # idle, read, too late
+async def test_sharing_gives_the_main_chat_only_what_is_new(no_asides, running):
+    orch, update, _ = make("answer")
+    toasts, marks, got = [], [], []
+
+    async def answer(text=None, **kwargs):
+        toasts.append(text)
+
+    async def edit_reply_markup(reply_markup):
+        marks.append(reply_markup)
+
+    async def send(text):
+        got.append(text)
+        future = asyncio.get_running_loop().create_future()
+        future.set_result(running)
+        return future
+
+    if running is not None:
+        orch._active_requests[7] = ActiveRequest(user_id=7)
+        orch._active_requests[7].steering.send = send
+    update.message.edit_reply_markup = edit_reply_markup
+    update.callback_query = SimpleNamespace(message=update.message, answer=answer)
+    aside = aside_chat.Aside("s", (("old q", "old a"),), shared=1)
+    aside_chat.remember(42, 5, aside.then("new q", "new a"))
+
+    await orch._share_aside(update, None)
+    await orch._share_aside(update, None)  # a second tap does nothing
+    texts = got + [text for _, text in orch.wakes]
+    assert len(got) == (running is not None) and len(orch.wakes) == (not running)
+    assert all("new a" in t and "old a" not in t for t in texts)
+    assert toasts == [None, "Already shared."]
+    assert len(marks) == 1 and len(marks[0].inline_keyboard[0]) == 1

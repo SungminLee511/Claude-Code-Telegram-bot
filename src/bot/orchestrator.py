@@ -385,7 +385,13 @@ class MessageOrchestrator:
             )
         )
 
-        # 💬 under a /btw answer
+        # 📥 and 💬 under a /btw answer
+        app.add_handler(
+            CallbackQueryHandler(
+                self._inject_deps(self._share_aside),
+                pattern=rf"^{aside_chat.SHARE}$",
+            )
+        )
         app.add_handler(
             CallbackQueryHandler(
                 self._inject_deps(aside_chat.reply_callback),
@@ -1945,21 +1951,40 @@ class MessageOrchestrator:
             )
             return
 
+        await self._pass_on(update, text)
+
+    async def _share_aside(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        """📥 under a /btw answer: give the side chat to the main one."""
+        text = await aside_chat.share(update.callback_query)
+        if text:
+            await self._pass_on(update, text, again=True)
+
+    async def _pass_on(self, update: Update, text: str, again: bool = False) -> None:
+        """Hand text to the running work, or send it as a normal message.
+
+        `again`: also send it as one when the work ended before reading it.
+        """
+        message = update.effective_message
         steering = self._steering_for(update.effective_user.id)
         seen = await steering.send(text) if steering else None
         if seen is None:
             self._spawn_wake(update, 0, text)
-            await update.message.reply_text(
+            await message.reply_text(
                 "Nothing is running to pass this to, so I'm sending it as a "
                 "normal message."
             )
             return
 
-        note = await update.message.reply_text(
+        note = await message.reply_text(
             "📨 Passed on. It will be read at the next pause between steps."
         )
         if await seen:
             result = "👀 Read by the running work."
+        elif again:
+            self._spawn_wake(update, 0, text)
+            result = "The work ended before reading this, so I'm sending it now."
         else:
             result = (
                 "⚠️ The work ended before reading this. Send it again as a "
