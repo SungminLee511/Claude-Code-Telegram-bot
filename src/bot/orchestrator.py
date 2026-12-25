@@ -41,6 +41,7 @@ from .utils.durations import format_elapsed
 from .utils.html_format import escape_html
 from .utils import outbox, uploads, usage_limits
 from .handlers import (
+    aside_chat,
     effort_command,
     ignore_button,
     model_command,
@@ -381,6 +382,14 @@ class MessageOrchestrator:
             CallbackQueryHandler(
                 self._inject_deps(ignore_button.ignore_callback),
                 pattern=rf"^{ignore_button.PREFIX}",
+            )
+        )
+
+        # 💬 under a /btw answer
+        app.add_handler(
+            CallbackQueryHandler(
+                self._inject_deps(aside_chat.reply_callback),
+                pattern=rf"^{aside_chat.PREFIX}",
             )
         )
 
@@ -960,6 +969,15 @@ class MessageOrchestrator:
 
         from .handlers import login_command
         from .utils.ask_user import answer_with_text
+
+        # First: a reply to a /btw answer is never the answer to a question.
+        if aside_chat.is_followup(message):
+            aside = await aside_chat.take(message)
+            if aside is None:
+                await message.reply_text(aside_chat.FORGOTTEN)
+            else:
+                await self._answer_aside(update, context, message.text, aside)
+            raise ApplicationHandlerStop
 
         user = update.effective_user
         if login_command.is_code(user.id if user else None, message.text):
@@ -1967,6 +1985,25 @@ class MessageOrchestrator:
                 "Answers on the side without stopping the running work."
             )
             return
+        # A running request knows its own session, which may be newer than
+        # the one on record (first message after /new).
+        steering = self._steering_for(user_id)
+        session_id = (steering.session_id if steering else None) or (
+            context.user_data.get("claude_session_id")
+        )
+        await self._answer_aside(
+            update, context, question, aside_chat.Aside(session_id)
+        )
+
+    async def _answer_aside(
+        self,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+        question: str,
+        aside: aside_chat.Aside,
+    ) -> None:
+        """Answer a /btw or a follow-up to one, with a button to go on."""
+        user_id = update.effective_user.id
         if user_id in self._asides:
             await update.message.reply_text(
                 "Still answering your last /btw. Try again when it's done."
@@ -1979,33 +2016,35 @@ class MessageOrchestrator:
 
         from .utils.formatting import FormattedMessage, ResponseFormatter
 
+        def answered(message_id: int) -> None:
+            aside_chat.remember(update.message.chat.id, message_id, aside)
+
+        markup: Optional[InlineKeyboardMarkup] = None
         self._asides.add(user_id)
         heartbeat = self._start_typing_heartbeat(update.message.chat)
         try:
-            # A running request knows its own session, which may be newer than
-            # the one on record (first message after /new).
-            steering = self._steering_for(user_id)
-            session_id = (steering.session_id if steering else None) or (
-                context.user_data.get("claude_session_id")
-            )
             answer = await claude_integration.ask_aside(
-                question=question,
+                question=aside.ask(question),
                 working_directory=context.user_data.get(
                     "current_directory", start_directory(self.settings)
                 ),
                 user_id=user_id,
-                session_id=session_id,
+                session_id=aside.session_id,
                 model=model_command.current_model_id(context),
                 effort=effort_command.current_effort(context),
             )
             if answer is None:
                 messages = [FormattedMessage("There is no session to ask about yet.")]
             else:
+                aside = aside.then(question, answer or "(no answer)")
+                markup = aside_chat.keyboard()
                 answer = f"💬 {answer or '(no answer)'}"
                 messages = ResponseFormatter(self.settings).format_claude_response(
                     answer
                 )
-                if await self._send_rich(update, self._rich_reply(answer, None)):
+                if await self._send_rich(
+                    update, self._rich_reply(answer, None), markup, answered
+                ):
                     messages = []
         except Exception as exc:
             logger.error("Side question failed", error=str(exc), user_id=user_id)
@@ -2020,17 +2059,20 @@ class MessageOrchestrator:
             heartbeat.cancel()
             self._asides.discard(user_id)
 
-        for message in messages:
-            if not (message.text or "").strip():
-                continue
+        messages = [m for m in messages if (m.text or "").strip()]
+        for i, message in enumerate(messages):
+            last = markup if i == len(messages) - 1 else None
             try:
-                await update.message.reply_text(
+                sent = await update.message.reply_text(
                     message.text,
                     parse_mode=message.parse_mode,
                     reply_to_message_id=update.message.message_id,
+                    reply_markup=last,
                 )
             except Exception:
-                await update.message.reply_text(message.text)
+                sent = await update.message.reply_text(message.text, reply_markup=last)
+            if last:
+                answered(sent.message_id)
 
     async def _handle_stop_callback(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE

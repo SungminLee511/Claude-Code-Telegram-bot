@@ -33,7 +33,7 @@ class StopAwareUpdateProcessor(BaseUpdateProcessor):
     # "ask:" belongs here for the same reason "stop:" does, only more so: the
     # turn is *blocked* waiting for that tap, so queueing it behind the lock
     # that turn holds would deadlock the bot until the question times out.
-    _PRIORITY_PREFIXES = ("stop:", "ask:")
+    _PRIORITY_PREFIXES = ("stop:", "ask:", "btw:")
 
     # Commands made to be used *while* a request is running. /login too: a
     # request stuck on an expired login must not hold up the cure.
@@ -48,8 +48,9 @@ class StopAwareUpdateProcessor(BaseUpdateProcessor):
     def _is_priority_callback(cls, update: object) -> bool:
         """Whether this update must skip the queue.
 
-        Three kinds do. /btw and /tell, which exist to be used during a turn. A `stop:` or `ask:` tap, because the turn holding the
-        lock is the very thing waiting on it. And a typed message while a
+        Three kinds do. /btw (with its follow-ups) and /tell, which exist to
+        be used during a turn. A `stop:` or `ask:` tap, because the turn
+        holding the lock is the very thing waiting on it. And a typed message while a
         question is open, for the same reason: it *is* the answer, so making
         it wait for the turn to end would deliver it minutes late, as a new
         request, to a question that had already given up.
@@ -67,9 +68,12 @@ class StopAwareUpdateProcessor(BaseUpdateProcessor):
             if command in cls._PRIORITY_COMMANDS:
                 return True
 
+            from .handlers.aside_chat import is_followup
             from .handlers.login_command import is_code
             from .utils.ask_user import pending_count
 
+            if is_followup(message):  # like the /btw it continues
+                return True
             user = update.effective_user
             if is_code(user.id if user else None, message.text):
                 return True

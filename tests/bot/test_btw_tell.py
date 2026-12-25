@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 from telegram import Chat, Message, Update, User
 
+from src.bot.handlers import aside_chat
 from src.bot.orchestrator import ActiveRequest, MessageOrchestrator
 from src.bot.update_processor import StopAwareUpdateProcessor
 
@@ -58,8 +59,10 @@ async def test_they_run_while_a_request_holds_the_queue():
 
 
 class Note:
-    def __init__(self, text):
-        self.text, self.edits = text, []
+    message_id = 6
+
+    def __init__(self, text, markup=None):
+        self.text, self.markup, self.edits = text, markup, []
 
     async def edit_text(self, text):
         self.edits.append(text)
@@ -67,13 +70,14 @@ class Note:
 
 class Msg:
     message_id = 5
-    chat = SimpleNamespace()
+    chat = SimpleNamespace(id=42)
+    via_bot = reply_to_message = None
 
     def __init__(self, text):
         self.text, self.replies = text, []
 
     async def reply_text(self, text, **kwargs):
-        self.replies.append(Note(text))
+        self.replies.append(Note(text, kwargs.get("reply_markup")))
         return self.replies[-1]
 
 
@@ -159,3 +163,87 @@ async def test_a_failed_btw_says_so_and_can_be_asked_again(monkeypatch):
     await orch.agentic_btw(update, context)
 
     assert "boom" in update.message.replies[-1].text and orch._asides == set()
+
+
+def reply_to(message_id, text="and now?", prompt=False):
+    bot = User(9, "b", True)
+    to = Message(
+        message_id, datetime.now(), Chat(42, "private"), from_user=bot,
+        text=aside_chat.PROMPT if prompt else "answer",
+    )
+    return Update(
+        2,
+        message=Message(
+            8, datetime.now(), Chat(42, "private"),
+            from_user=User(7, "u", False), text=text, reply_to_message=to,
+        ),
+    )
+
+
+@pytest.fixture
+def no_asides():
+    aside_chat._asides.clear()
+    yield
+    aside_chat._asides.clear()
+
+
+def test_only_replies_to_a_side_answer_skip_the_queue(no_asides):
+    jumps = StopAwareUpdateProcessor._is_priority_callback
+    aside_chat.remember(42, 6, aside_chat.Aside("s"))
+    assert jumps(reply_to(6)) and not jumps(reply_to(60))
+    assert not jumps(reply_to(6, "/new"))  # a command stays a command
+    assert jumps(reply_to(60, prompt=True))  # forgotten: told so, not run
+
+
+@pytest.mark.asyncio
+async def test_a_side_chat_goes_on_with_what_was_said(monkeypatch, no_asides):
+    from telegram.ext import ApplicationHandlerStop
+
+    from src.bot import orchestrator as mod
+
+    monkeypatch.setattr(mod.model_command, "current_model_id", lambda c: None)
+    monkeypatch.setattr(mod.effort_command, "current_effort", lambda c: None)
+    orch, update, context = make("/btw how far?")
+    context.user_data["claude_session_id"] = "first"
+    calls, answers = [], ["halfway", "nearly done"]
+
+    async def ask_aside(**kwargs):
+        calls.append(kwargs)
+        return answers.pop(0)
+
+    context.bot_data["claude_integration"] = SimpleNamespace(ask_aside=ask_aside)
+    await orch.agentic_btw(update, context)
+    button = update.message.replies[-1].markup.inline_keyboard[0][0]
+    assert button.callback_data == aside_chat.PREFIX
+
+    # The main chat has moved on; the side chat stays with its session.
+    context.user_data["claude_session_id"] = "second"
+    follow = Msg("and now?")
+    follow.reply_to_message = SimpleNamespace(
+        message_id=6, from_user=SimpleNamespace(is_bot=True), text="x"
+    )
+    update.message = update.effective_message = follow
+    with pytest.raises(ApplicationHandlerStop):
+        await orch._handle_typed_answer(update, context)
+    asked = calls[1]["question"]
+    assert calls[1]["session_id"] == "first"
+    assert "how far?" in asked and "halfway" in asked and asked.endswith("and now?")
+    assert follow.replies[-1].markup is not None
+    assert len(aside_chat._asides[(42, 6)].said) == 2
+
+
+@pytest.mark.asyncio
+async def test_the_button_opens_a_reply_box_once_known(no_asides):
+    toasts, message = [], Msg("answer")
+
+    async def answer(text=None, **kwargs):
+        toasts.append(text)
+
+    update = SimpleNamespace(callback_query=SimpleNamespace(message=message, answer=answer))
+    await aside_chat.reply_callback(update, None)
+    assert toasts == [aside_chat.FORGOTTEN] and message.replies == []
+
+    aside_chat.remember(42, 5, aside_chat.Aside("s", (("q", "a"),)))
+    await aside_chat.reply_callback(update, None)
+    assert message.replies[0].text == aside_chat.PROMPT
+    assert aside_chat._asides[(42, 6)] == aside_chat._asides[(42, 5)]
