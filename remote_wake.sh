@@ -79,7 +79,7 @@ far() {
 # that nothing stays behind there for long when this side goes away.
 check="for ((i = 0; i < $RW_HOLD; i++)); do
     v=; [ -f $RW_FLAG ] && read -r -n 64 v < $RW_FLAG
-    case \"\$v\" in [Tt][Rr][Uu][Ee]*|1) echo true; ${RW_LOG:+tail -n 20 $RW_LOG}; exit 0 ;; esac
+    case \"\$v\" in [Tt][Rr][Uu][Ee]*|1) echo true; ${RW_LOG:+tail -n 20 $RW_LOG;} exit 0 ;; esac
     sleep 1
 done; echo waiting"
 check="bash -c $(printf %q "$check")"
