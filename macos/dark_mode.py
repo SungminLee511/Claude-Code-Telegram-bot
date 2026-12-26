@@ -4,8 +4,8 @@
     python macos/dark_mode.py off | status
 
 With the display really off the Mac locks, and then no app can be seen or
-controlled. Here the picture is only made black, and the built-in backlight set
-to 0: screenshots and clicks go on working. A touch of the real keyboard, mouse
+controlled. Here the picture is only made black, and the backlights of the
+built-in screen and the keyboard set to 0: screenshots and clicks go on working. A touch of the real keyboard, mouse
 or trackpad ends it, and so does the end of this program, however it comes.
 
 The Mac is UNLOCKED meanwhile: only for places where nobody else can use it.
@@ -50,6 +50,61 @@ def brightness(display: int) -> float | None:
     if DS.DisplayServicesGetBrightness(display, c.byref(value)):
         return None  # an external screen without it
     return value.value
+
+
+class Keyboard:
+    """The keyboard's backlight. Does nothing on a Mac where it is not found."""
+
+    def __init__(self) -> None:
+        self.before: dict[int, float] = {}
+        try:
+            c.CDLL("/System/Library/Frameworks/Foundation.framework/Foundation")
+            c.CDLL(
+                "/System/Library/PrivateFrameworks/CoreBrightness.framework"
+                "/CoreBrightness"
+            )
+            self._objc = c.CDLL("/usr/lib/libobjc.A.dylib")
+            self._objc.objc_getClass.restype = c.c_void_p
+            self._objc.objc_getClass.argtypes = [c.c_char_p]
+            self._objc.sel_registerName.restype = c.c_void_p
+            self._objc.sel_registerName.argtypes = [c.c_char_p]
+            kind = self._objc.objc_getClass(b"KeyboardBrightnessClient")
+            self._client = self._send(self._send(kind, "alloc"), "init")
+            ids = self._send(self._client, "copyKeyboardBacklightIDs")
+            for i in range(self._send(ids, "count", c.c_ulong) if ids else 0):
+                item = self._send(ids, "objectAtIndex:", c.c_void_p, (c.c_ulong, i))
+                number = self._send(item, "unsignedLongLongValue", c.c_uint64)
+                self.before[number] = self.level(number)
+        except (OSError, AttributeError) as exc:
+            print("no keyboard light:", exc, flush=True)
+
+    def _send(self, to, message: str, result=c.c_void_p, *args):
+        types = [kind for kind, _ in args]
+        call = c.CFUNCTYPE(result, c.c_void_p, c.c_void_p, *types)(
+            ("objc_msgSend", self._objc)
+        )
+        name = self._objc.sel_registerName(message.encode())
+        return call(to, name, *[value for _, value in args])
+
+    def level(self, number: int) -> float:
+        return self._send(
+            self._client, "brightnessForKeyboard:", c.c_float, (c.c_uint64, number)
+        )
+
+    def _set(self, number: int, level: float) -> None:
+        self._send(
+            self._client, "setBrightness:forKeyboard:", c.c_bool,
+            (c.c_float, level), (c.c_uint64, number),
+        )
+
+    def dark(self) -> None:
+        for number in self.before:
+            if self.level(number):  # macOS may light it again by itself
+                self._set(number, 0.0)
+
+    def restore(self) -> None:
+        for number, level in self.before.items():
+            self._set(number, level)
 
 
 class Touch:
@@ -118,6 +173,7 @@ def hold(seconds: float) -> None:
     """Keep it dark until told, touched, or time is up."""
     touch = Touch()
     before = {d: b for d in displays() if (b := brightness(d)) is not None}
+    keyboard = Keyboard()
     awake = subprocess.Popen(["/usr/bin/caffeinate", "-dis", "-w", str(os.getpid())])
     stop: list[str] = []
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
@@ -133,6 +189,7 @@ def hold(seconds: float) -> None:
                 CG.CGSetDisplayTransferByFormula(display, 0, 0, 1, 0, 0, 1, 0, 0, 1)
                 if brightness(display):
                     DS.DisplayServicesSetBrightness(display, 0.0)
+            keyboard.dark()
             touch.seen = touch.seen and time.time() - start > GRACE_SECONDS
             touch.wait(LOOK_SECONDS)
             gone = time.time() - start
@@ -144,6 +201,7 @@ def hold(seconds: float) -> None:
         CG.CGDisplayRestoreColorSyncSettings()
         for display, value in before.items():
             DS.DisplayServicesSetBrightness(display, max(value, 0.2))
+        keyboard.restore()
         STATE.unlink(missing_ok=True)
         awake.terminate()
         print(time.strftime("%F %T"), "back:", stop[:1], flush=True)
